@@ -1,0 +1,167 @@
+#!/usr/bin/env node
+// Database commands. Usage: npm run db -- <command> [...]
+//   import <confirmed.json ...> [--patient ID] [--date ДД.ММ.ГГГГ] [--force]
+//   patients | docs | overview | series <показатель> | delete <docId>
+//   common: [--db путь] (default data/health-kite.db), [--patient ID] (default: the only patient)
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { ANALYTES, findAnalyte } from "./analytes.js";
+import { renderDashboard, type DashboardData } from "./dashboard.js";
+import { buildReviewInput, createClaudeReviewer, verifyReview, type VerifiedReview } from "./review.js";
+import { ImportError, openStore, type Store } from "./store.js";
+
+const USAGE = `Команды (npm run db -- ...):
+  import <confirmed.json ...> [--patient ID] [--date ДД.ММ.ГГГГ] [--force]   добавить подтверждённые данные
+  patients                                                            список пациентов
+  docs       [--patient ID]                                           документы пациента
+  overview   [--patient ID]                                           все показатели, диагнозы, препараты
+  series <показатель> [--patient ID]                                  динамика одного показателя (hgb, glucose, "Гемоглобин"...)
+  dashboard  [--patient ID] [--out out/dashboard.html]                страница с графиками и хронологией
+  review     [--patient ID]                                           общий обзор от Claude (нужен вход в Anthropic) → в базу и в сводку
+  delete <docId>                                                      удалить документ из базы
+Общее: --db <путь к базе> (по умолчанию data/health-kite.db)`;
+
+const args = process.argv.slice(2);
+const flags: Record<string, string | boolean> = {};
+const pos: string[] = [];
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === "--force") flags.force = true;
+  else if (a.startsWith("--")) flags[a.slice(2)] = args[++i];
+  else pos.push(a);
+}
+const [cmd, ...rest] = pos;
+const dbPath = (flags.db as string) ?? "data/health-kite.db";
+
+function patientId(store: Store): number {
+  if (flags.patient !== undefined) return Number(flags.patient);
+  const all = store.listPatients();
+  if (all.length === 1) return all[0].id;
+  if (all.length === 0) throw new ImportError("В базе пока нет пациентов. Сначала: npm run db -- import confirmed.json");
+  throw new ImportError(`В базе несколько пациентов — укажите --patient ID:\n${all.map((p) => `  ${p.id}: ${p.full_name}`).join("\n")}`);
+}
+
+function dashboardWithReview(store: Store, pid: number): DashboardData {
+  const { hash, data } = buildReviewInput(store, pid);
+  const r = store.latestReview<VerifiedReview>(pid);
+  data.review = r ? { ...r, stale: r.data_hash !== hash } : null;
+  return data;
+}
+
+const fmtRange = (lo: number | null, hi: number | null) =>
+  lo !== null && hi !== null ? `${lo}–${hi}` : hi !== null ? `< ${hi}` : lo !== null ? `> ${lo}` : "";
+
+async function main(): Promise<void> {
+  if (!cmd) {
+    console.log(USAGE);
+    process.exit(2);
+  }
+  await mkdir(dirname(dbPath), { recursive: true });
+  const store = openStore(dbPath);
+  try {
+    switch (cmd) {
+      case "import": {
+        if (rest.length === 0) throw new ImportError("Укажите файл(ы) confirmed.json");
+        for (const file of rest) {
+          const data = JSON.parse(await readFile(file, "utf8"));
+          const r = store.importConfirmed(data, {
+            patientId: flags.patient !== undefined ? Number(flags.patient) : undefined,
+            date: flags.date as string | undefined,
+            force: !!flags.force,
+          });
+          const p = store.getPatient(r.patientId)!;
+          console.log(`✓ ${file}: ${r.docType}, ${r.docDate}, записей: ${r.count} → пациент ${p.id}: ${p.full_name}${r.createdPatient ? " (новый)" : ""}, документ ${r.documentId}`);
+        }
+        break;
+      }
+      case "patients":
+        for (const p of store.listPatients()) console.log(`${p.id}: ${p.full_name}${p.birth_date ? ` (${p.birth_date})` : ""}`);
+        break;
+      case "docs":
+        for (const d of store.listDocuments(patientId(store))) {
+          console.log(`${d.id}\t${d.doc_date}\t${d.doc_type}\t${d.study_type ?? d.doctor_specialty ?? d.institution ?? ""}\t(${d.count})`);
+        }
+        break;
+      case "overview": {
+        const pid = patientId(store);
+        console.log("Показатели (последнее значение):");
+        for (const a of store.analytesOverview(pid)) {
+          console.log(
+            `  ${a.out_of_range ? "!" : " "} ${a.analyte.padEnd(28)} ${a.last_value_text.padStart(8)} ${(a.unit_norm ?? "").padEnd(9)} норма ${fmtRange(a.last_ref_low, a.last_ref_high).padEnd(12)} ${a.last_date}  (измерений: ${a.count})`,
+          );
+        }
+        const dx = store.items(pid, ["diagnosis", "conclusion"]);
+        if (dx.length) {
+          console.log("\nДиагнозы и заключения:");
+          for (const i of dx) console.log(`  ${i.doc_date}  ${i.doctor_specialty ?? i.study_type ?? ""}: «${i.quote}»${i.icd10 ? ` [${i.icd10}]` : ""}`);
+        }
+        const meds = store.items(pid, ["medication"]);
+        if (meds.length) {
+          console.log("\nНазначенные препараты:");
+          for (const i of meds) console.log(`  ${i.doc_date}  ${i.drug ?? ""} ${i.dose ?? ""} — «${i.quote}»`);
+        }
+        break;
+      }
+      case "series": {
+        const q = rest.join(" ");
+        if (!q) throw new ImportError(`Укажите показатель, например: series hgb. Известные: ${ANALYTES.map((a) => a.id).join(", ")}`);
+        const id = ANALYTES.some((a) => a.id === q) ? q : findAnalyte(q)?.id;
+        if (!id) throw new ImportError(`Не знаю показатель «${q}»`);
+        const pts = store.series(patientId(store), id);
+        if (pts.length === 0) console.log("Нет измерений");
+        for (const p of pts) {
+          const out = p.value !== null && ((p.ref_high !== null && p.value > p.ref_high) || (p.ref_low !== null && p.value < p.ref_low));
+          console.log(`${out ? "!" : " "} ${p.doc_date}  ${p.value_text.padStart(8)} ${p.unit ?? ""}  норма ${fmtRange(p.ref_low, p.ref_high)}`);
+        }
+        const units = new Set(pts.map((p) => p.unit_norm));
+        if (units.size > 1) console.log(`Внимание: разные единицы (${[...units].join(", ")}) — значения нельзя сравнивать напрямую.`);
+        break;
+      }
+      case "dashboard": {
+        const pid = patientId(store);
+        const file = (flags.out as string) ?? "out/dashboard.html";
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, renderDashboard(dashboardWithReview(store, pid)));
+        console.log(`Сводка: ${file}`);
+        break;
+      }
+      case "review": {
+        const pid = patientId(store);
+        const { input, hash } = buildReviewInput(store, pid);
+        if (input.series.length === 0 && input.documents.length === 0) throw new ImportError("В базе нет данных для обзора");
+        console.log(`Отправляю Claude подтверждённые данные (без имени): показателей ${input.series.length}, заключений ${input.documents.length}…`);
+        const review = verifyReview(await createClaudeReviewer()(input), input, hash);
+        store.saveReview(pid, review);
+        console.log();
+        console.log(review.summary);
+        console.log();
+        for (const f of review.findings) {
+          const mark = f.status === "verified" ? "✓" : f.status === "check" ? "⚠" : "✕";
+          console.log(`${mark} [${f.severity}] ${f.title}`);
+          for (const c of f.checks.filter((c) => c.level !== "ok")) console.log(`    ${c.message}`);
+        }
+        const file = (flags.out as string) ?? "out/dashboard.html";
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, renderDashboard(dashboardWithReview(store, pid)));
+        console.log();
+        console.log(`Обзор сохранён в базе и добавлен в сводку: ${file}`);
+        break;
+      }
+      case "delete": {
+        const ok = store.deleteDocument(Number(rest[0]));
+        console.log(ok ? `Документ ${rest[0]} удалён` : `Документа ${rest[0]} нет`);
+        break;
+      }
+      default:
+        console.log(USAGE);
+        process.exit(2);
+    }
+  } finally {
+    store.close();
+  }
+}
+
+main().catch((e) => {
+  console.error(e instanceof ImportError ? e.message : e instanceof Error ? e.message : e);
+  process.exit(1);
+});

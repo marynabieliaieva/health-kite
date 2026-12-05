@@ -1,0 +1,461 @@
+// Local storage of CONFIRMED data only: one SQLite file on the user's computer, no server.
+// Input is the confirmed.json saved from a review report; nothing unconfirmed gets in.
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import { findAnalyte, normalizeUnit } from "./analytes.js";
+import { parseLabNumber, parseRange } from "./numbers.js";
+import { checkSamePatient } from "./verify.js";
+
+const SCHEMA_VERSION = 1;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS patients (
+  id          INTEGER PRIMARY KEY,
+  full_name   TEXT NOT NULL,
+  birth_date  TEXT,
+  created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS documents (
+  id               INTEGER PRIMARY KEY,
+  patient_id       INTEGER NOT NULL REFERENCES patients(id),
+  doc_type         TEXT NOT NULL CHECK (doc_type IN ('lab_results','doctor_conclusion','imaging_report')),
+  doc_date         TEXT NOT NULL,          -- ISO yyyy-mm-dd
+  doc_date_raw     TEXT,                   -- as printed
+  source_file      TEXT,
+  institution      TEXT,
+  doctor_specialty TEXT,
+  doctor_name      TEXT,
+  study_type       TEXT,
+  content_hash     TEXT NOT NULL UNIQUE,   -- the same document is never imported twice
+  confirmed_at     TEXT,
+  imported_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS documents_patient_date ON documents(patient_id, doc_date);
+
+CREATE TABLE IF NOT EXISTS lab_values (
+  id             INTEGER PRIMARY KEY,
+  document_id    INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  analyte        TEXT NOT NULL,            -- as printed
+  analyte_id     TEXT,                     -- catalog id (hgb, glucose, ...), NULL if unknown
+  value          REAL,
+  value_text     TEXT NOT NULL,            -- as printed / as corrected by the user
+  comparator     TEXT,
+  unit           TEXT,
+  unit_norm      TEXT,
+  ref_text       TEXT,
+  ref_low        REAL,
+  ref_high       REAL,
+  flag           TEXT,
+  edited_by_user INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS lab_values_analyte ON lab_values(analyte_id);
+
+CREATE TABLE IF NOT EXISTS conclusion_items (
+  id             INTEGER PRIMARY KEY,
+  document_id    INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  section        TEXT NOT NULL,
+  quote          TEXT NOT NULL,
+  icd10          TEXT,
+  drug           TEXT,
+  dose           TEXT,
+  page           INTEGER,
+  edited_by_user INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS conclusion_items_section ON conclusion_items(section);
+
+CREATE TABLE IF NOT EXISTS reviews (
+  id          INTEGER PRIMARY KEY,
+  patient_id  INTEGER NOT NULL REFERENCES patients(id),
+  created_at  TEXT NOT NULL,
+  model       TEXT NOT NULL,
+  data_hash   TEXT NOT NULL,              -- which data the review was written for
+  body        TEXT NOT NULL               -- verified review, JSON
+);
+`;
+
+// ---------- input: confirmed.json from the review reports ----------
+
+const LabFile = z.object({
+  file: z.string().nullish(),
+  patient_name: z.string().nullish(),
+  birth_date: z.string().nullish(),
+  lab_name: z.string().nullish(),
+  sample_date: z.string().nullish(),
+  confirmed_at: z.string().nullish(),
+  rows: z.array(
+    z.object({
+      analyte: z.string(),
+      value_text: z.string(),
+      unit: z.string().nullish(),
+      ref_text: z.string().nullish(),
+      flag_printed: z.string().nullish(),
+      edited_by_user: z.boolean().optional(),
+    }),
+  ),
+});
+
+const ConclusionFile = z.object({
+  file: z.string().nullish(),
+  doc_type: z.enum(["doctor_conclusion", "imaging_report"]),
+  patient_name: z.string().nullish(),
+  birth_date: z.string().nullish(),
+  document_date: z.string().nullish(),
+  institution: z.string().nullish(),
+  doctor_specialty: z.string().nullish(),
+  doctor_name: z.string().nullish(),
+  study_type: z.string().nullish(),
+  confirmed_at: z.string().nullish(),
+  items: z.array(
+    z.object({
+      section: z.string(),
+      quote: z.string(),
+      icd10: z.string().nullish(),
+      drug: z.string().nullish(),
+      dose: z.string().nullish(),
+      page: z.number().nullish(),
+      edited_by_user: z.boolean().optional(),
+    }),
+  ),
+});
+
+export class ImportError extends Error {}
+
+/** "12.11.2026", "12/11/2026", "2026-11-12", "12.11.26" → "2026-11-12". Day first, as on forms here. */
+export function parseDocDate(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const iso = /(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  if (iso) return valid(+iso[1], +iso[2], +iso[3]);
+  const dmy = /(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/.exec(raw);
+  if (dmy) {
+    let y = +dmy[3];
+    if (y < 100) y += 2000;
+    return valid(y, +dmy[2], +dmy[1]);
+  }
+  return null;
+}
+
+function valid(y: number, m: number, d: number): string | null {
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return dt.toISOString().slice(0, 10);
+}
+
+export interface ImportOptions {
+  /** Attach to this patient instead of matching by name. */
+  patientId?: number;
+  /** Document date when it is missing or unreadable in the file (yyyy-mm-dd or dd.mm.yyyy). */
+  date?: string;
+  /** Import even if the name/birth date on the document differs from the chosen patient. */
+  force?: boolean;
+}
+
+export interface ImportResult {
+  documentId: number;
+  patientId: number;
+  createdPatient: boolean;
+  docType: string;
+  docDate: string;
+  count: number;
+}
+
+// ---------- the store ----------
+
+export interface Patient {
+  id: number;
+  full_name: string;
+  birth_date: string | null;
+}
+
+export interface SeriesPoint {
+  doc_date: string;
+  value: number | null;
+  value_text: string;
+  comparator: string | null;
+  unit: string | null;
+  unit_norm: string | null;
+  ref_low: number | null;
+  ref_high: number | null;
+  flag: string | null;
+  document_id: number;
+}
+
+export interface AnalyteSummary {
+  analyte_id: string | null;
+  analyte: string;
+  unit_norm: string | null;
+  count: number;
+  first_date: string;
+  last_date: string;
+  last_value: number | null;
+  last_value_text: string;
+  last_ref_low: number | null;
+  last_ref_high: number | null;
+  /** Last value outside its printed reference range. */
+  out_of_range: boolean;
+}
+
+export interface ItemRow {
+  doc_date: string;
+  doc_type: string;
+  doctor_specialty: string | null;
+  study_type: string | null;
+  section: string;
+  quote: string;
+  icd10: string | null;
+  drug: string | null;
+  dose: string | null;
+  document_id: number;
+}
+
+export class Store {
+  readonly db: DatabaseSync;
+
+  constructor(path: string) {
+    this.db = new DatabaseSync(path);
+    this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
+    this.db.exec(SCHEMA);
+    const v = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
+    if (!v) this.db.prepare("INSERT INTO meta(key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
+    else if (Number(v.value) > SCHEMA_VERSION) throw new Error("База создана более новой версией программы");
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private tx<T>(fn: () => T): T {
+    this.db.exec("BEGIN");
+    try {
+      const r = fn();
+      this.db.exec("COMMIT");
+      return r;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  // ----- patients -----
+
+  listPatients(): Patient[] {
+    return this.db.prepare("SELECT id, full_name, birth_date FROM patients ORDER BY id").all() as unknown as Patient[];
+  }
+
+  getPatient(id: number): Patient | null {
+    return (this.db.prepare("SELECT id, full_name, birth_date FROM patients WHERE id = ?").get(id) as unknown as Patient) ?? null;
+  }
+
+  private resolvePatient(name: string | null, birth: string | null, opts: ImportOptions): { id: number; created: boolean } {
+    const doc = { file: "документ", patient_name: name, birth_date: birth };
+    if (opts.patientId !== undefined) {
+      const p = this.getPatient(opts.patientId);
+      if (!p) throw new ImportError(`Пациента с id ${opts.patientId} нет в базе`);
+      const problems = checkSamePatient([{ file: "база", patient_name: p.full_name, birth_date: p.birth_date }, doc]).filter((c) => c.level === "error");
+      if (problems.length > 0 && !opts.force) {
+        throw new ImportError(`${problems.map((c) => c.message).join("; ")}. Если это точно тот же человек, добавьте --force.`);
+      }
+      return { id: p.id, created: false };
+    }
+    if (!name) {
+      throw new ImportError("В документе нет имени пациента. Укажите пациента явно: --patient <id> (список: npm run db -- patients).");
+    }
+    const matches = this.listPatients().filter(
+      (p) => checkSamePatient([{ file: "a", patient_name: p.full_name, birth_date: null }, { file: "b", patient_name: name, birth_date: null }]).length === 0,
+    );
+    if (matches.length > 1) {
+      throw new ImportError(`Имя «${name}» подходит нескольким пациентам (${matches.map((p) => `${p.id}: ${p.full_name}`).join(", ")}). Укажите --patient <id>.`);
+    }
+    if (matches.length === 1) {
+      const p = matches[0];
+      const bd = checkSamePatient([{ file: "база", patient_name: p.full_name, birth_date: p.birth_date }, doc]).filter((c) => c.id === "birthdate-mismatch");
+      if (bd.length > 0 && !opts.force) throw new ImportError(`${bd[0].message}. Это другой человек с тем же именем? Укажите --patient или --force.`);
+      if (!p.birth_date && birth) this.db.prepare("UPDATE patients SET birth_date = ? WHERE id = ?").run(birth, p.id);
+      return { id: p.id, created: false };
+    }
+    const r = this.db
+      .prepare("INSERT INTO patients(full_name, birth_date, created_at) VALUES (?, ?, ?)")
+      .run(name.trim(), birth, new Date().toISOString());
+    return { id: Number(r.lastInsertRowid), created: true };
+  }
+
+  // ----- import -----
+
+  /** Import a confirmed.json (parsed) saved from a review report. */
+  importConfirmed(input: unknown, opts: ImportOptions = {}): ImportResult {
+    const obj = input as Record<string, unknown>;
+    if (obj && Array.isArray(obj.rows)) return this.importLab(LabFile.parse(input), opts);
+    if (obj && Array.isArray(obj.items)) return this.importConclusion(ConclusionFile.parse(input), opts);
+    throw new ImportError("Это не файл подтверждённых данных health-kite (нет rows или items)");
+  }
+
+  private docDate(raw: string | null | undefined, opts: ImportOptions): string {
+    const d = parseDocDate(opts.date) ?? parseDocDate(raw);
+    if (!d) throw new ImportError(`Не удалось понять дату документа («${raw ?? "нет"}»). Укажите её: --date ДД.ММ.ГГГГ`);
+    return d;
+  }
+
+  private hash(parts: unknown): string {
+    return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  }
+
+  private insertDocument(patientId: number, f: {
+    doc_type: string; doc_date: string; raw: string | null | undefined; file?: string | null; institution?: string | null;
+    doctor_specialty?: string | null; doctor_name?: string | null; study_type?: string | null; confirmed_at?: string | null; hash: string;
+  }): number {
+    const dup = this.db.prepare("SELECT id, doc_date FROM documents WHERE content_hash = ?").get(f.hash) as { id: number; doc_date: string } | undefined;
+    if (dup) throw new ImportError(`Этот документ уже есть в базе (id ${dup.id}, ${dup.doc_date})`);
+    const r = this.db
+      .prepare(
+        `INSERT INTO documents(patient_id, doc_type, doc_date, doc_date_raw, source_file, institution, doctor_specialty, doctor_name, study_type, content_hash, confirmed_at, imported_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(patientId, f.doc_type, f.doc_date, f.raw ?? null, f.file ?? null, f.institution ?? null, f.doctor_specialty ?? null,
+        f.doctor_name ?? null, f.study_type ?? null, f.hash, f.confirmed_at ?? null, new Date().toISOString());
+    return Number(r.lastInsertRowid);
+  }
+
+  private importLab(f: z.infer<typeof LabFile>, opts: ImportOptions): ImportResult {
+    if (f.rows.length === 0) throw new ImportError("В файле нет подтверждённых строк");
+    const date = this.docDate(f.sample_date, opts);
+    return this.tx(() => {
+      const p = this.resolvePatient(f.patient_name ?? null, f.birth_date ?? null, opts);
+      const hash = this.hash(["lab", p.id, date, f.rows.map((r) => [r.analyte, r.value_text, r.unit ?? null])]);
+      const docId = this.insertDocument(p.id, { doc_type: "lab_results", doc_date: date, raw: f.sample_date, file: f.file, institution: f.lab_name, confirmed_at: f.confirmed_at, hash });
+      const ins = this.db.prepare(
+        `INSERT INTO lab_values(document_id, analyte, analyte_id, value, value_text, comparator, unit, unit_norm, ref_text, ref_low, ref_high, flag, edited_by_user)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const r of f.rows) {
+        // value_text is the source of truth (the user may have corrected it); everything else is derived again here.
+        const num = parseLabNumber(r.value_text);
+        const range = parseRange(r.ref_text);
+        ins.run(docId, r.analyte, findAnalyte(r.analyte)?.id ?? null, num?.value ?? null, r.value_text, num?.comparator ?? null,
+          r.unit ?? null, normalizeUnit(r.unit), r.ref_text ?? null, range?.low ?? null, range?.high ?? null,
+          r.flag_printed ?? null, r.edited_by_user ? 1 : 0);
+      }
+      return { documentId: docId, patientId: p.id, createdPatient: p.created, docType: "lab_results", docDate: date, count: f.rows.length };
+    });
+  }
+
+  private importConclusion(f: z.infer<typeof ConclusionFile>, opts: ImportOptions): ImportResult {
+    if (f.items.length === 0) throw new ImportError("В файле нет подтверждённых пунктов");
+    const date = this.docDate(f.document_date, opts);
+    return this.tx(() => {
+      const p = this.resolvePatient(f.patient_name ?? null, f.birth_date ?? null, opts);
+      const hash = this.hash([f.doc_type, p.id, date, f.items.map((i) => [i.section, i.quote])]);
+      const docId = this.insertDocument(p.id, {
+        doc_type: f.doc_type, doc_date: date, raw: f.document_date, file: f.file, institution: f.institution,
+        doctor_specialty: f.doctor_specialty, doctor_name: f.doctor_name, study_type: f.study_type, confirmed_at: f.confirmed_at, hash,
+      });
+      const ins = this.db.prepare(
+        "INSERT INTO conclusion_items(document_id, section, quote, icd10, drug, dose, page, edited_by_user) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (const i of f.items) {
+        ins.run(docId, i.section, i.quote, i.icd10?.trim().toUpperCase() ?? null, i.drug ?? null, i.dose ?? null, i.page ?? null, i.edited_by_user ? 1 : 0);
+      }
+      return { documentId: docId, patientId: p.id, createdPatient: p.created, docType: f.doc_type, docDate: date, count: f.items.length };
+    });
+  }
+
+  deleteDocument(id: number): boolean {
+    return this.db.prepare("DELETE FROM documents WHERE id = ?").run(id).changes > 0;
+  }
+
+  // ----- queries for the overall picture -----
+
+  listDocuments(patientId: number): { id: number; doc_type: string; doc_date: string; institution: string | null; doctor_specialty: string | null; study_type: string | null; count: number }[] {
+    return this.db
+      .prepare(
+        `SELECT d.id, d.doc_type, d.doc_date, d.institution, d.doctor_specialty, d.study_type,
+                (SELECT COUNT(*) FROM lab_values v WHERE v.document_id = d.id) + (SELECT COUNT(*) FROM conclusion_items c WHERE c.document_id = d.id) AS count
+         FROM documents d WHERE d.patient_id = ? ORDER BY d.doc_date, d.id`,
+      )
+      .all(patientId) as never;
+  }
+
+  /** One analyte over time. Points in different units are kept apart (no silent conversion). */
+  series(patientId: number, analyteId: string): SeriesPoint[] {
+    return this.db
+      .prepare(
+        `SELECT d.doc_date, v.value, v.value_text, v.comparator, v.unit, v.unit_norm, v.ref_low, v.ref_high, v.flag, d.id AS document_id
+         FROM lab_values v JOIN documents d ON d.id = v.document_id
+         WHERE d.patient_id = ? AND v.analyte_id = ? ORDER BY d.doc_date, d.id`,
+      )
+      .all(patientId, analyteId) as never;
+  }
+
+  /** Every analyte the patient has, with its latest value. */
+  analytesOverview(patientId: number): AnalyteSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT v.analyte_id, v.analyte, v.unit_norm, v.value, v.value_text, v.ref_low, v.ref_high, d.doc_date
+         FROM lab_values v JOIN documents d ON d.id = v.document_id
+         WHERE d.patient_id = ? ORDER BY d.doc_date, d.id`,
+      )
+      .all(patientId) as unknown as { analyte_id: string | null; analyte: string; unit_norm: string | null; value: number | null; value_text: string; ref_low: number | null; ref_high: number | null; doc_date: string }[];
+    const groups = new Map<string, AnalyteSummary>();
+    for (const r of rows) {
+      const key = `${r.analyte_id ?? r.analyte.toLowerCase()}|${r.unit_norm ?? ""}`;
+      const g = groups.get(key);
+      const out = r.value !== null && ((r.ref_high !== null && r.value > r.ref_high) || (r.ref_low !== null && r.value < r.ref_low));
+      if (!g) {
+        groups.set(key, {
+          analyte_id: r.analyte_id, analyte: r.analyte, unit_norm: r.unit_norm, count: 1, first_date: r.doc_date, last_date: r.doc_date,
+          last_value: r.value, last_value_text: r.value_text, last_ref_low: r.ref_low, last_ref_high: r.ref_high, out_of_range: out,
+        });
+      } else {
+        Object.assign(g, {
+          count: g.count + 1, last_date: r.doc_date, last_value: r.value, last_value_text: r.value_text,
+          last_ref_low: r.ref_low, last_ref_high: r.ref_high, out_of_range: out,
+        });
+      }
+    }
+    return [...groups.values()];
+  }
+
+  // ----- reviews -----
+
+  saveReview(patientId: number, review: { created_at: string; model: string; data_hash: string }): number {
+    const r = this.db
+      .prepare("INSERT INTO reviews(patient_id, created_at, model, data_hash, body) VALUES (?, ?, ?, ?, ?)")
+      .run(patientId, review.created_at, review.model, review.data_hash, JSON.stringify(review));
+    return Number(r.lastInsertRowid);
+  }
+
+  latestReview<T = unknown>(patientId: number): T | null {
+    const r = this.db.prepare("SELECT body FROM reviews WHERE patient_id = ? ORDER BY id DESC LIMIT 1").get(patientId) as { body: string } | undefined;
+    return r ? (JSON.parse(r.body) as T) : null;
+  }
+
+  /** Every lab value of the patient with its document, in date order. */
+  allLabValues(patientId: number): (SeriesPoint & { analyte: string; analyte_id: string | null; ref_text: string | null; institution: string | null })[] {
+    return this.db
+      .prepare(
+        `SELECT d.doc_date, v.analyte, v.analyte_id, v.value, v.value_text, v.comparator, v.unit, v.unit_norm,
+                v.ref_text, v.ref_low, v.ref_high, v.flag, d.id AS document_id, d.institution
+         FROM lab_values v JOIN documents d ON d.id = v.document_id
+         WHERE d.patient_id = ? ORDER BY d.doc_date, d.id, v.id`,
+      )
+      .all(patientId) as never;
+  }
+
+  /** Statements from conclusions, optionally of some sections only, in date order. */
+  items(patientId: number, sections?: string[]): ItemRow[] {
+    const filter = sections?.length ? `AND c.section IN (${sections.map(() => "?").join(",")})` : "";
+    return this.db
+      .prepare(
+        `SELECT d.doc_date, d.doc_type, d.doctor_specialty, d.study_type, c.section, c.quote, c.icd10, c.drug, c.dose, d.id AS document_id
+         FROM conclusion_items c JOIN documents d ON d.id = c.document_id
+         WHERE d.patient_id = ? ${filter} ORDER BY d.doc_date, d.id, c.id`,
+      )
+      .all(patientId, ...(sections ?? [])) as never;
+  }
+}
+
+export function openStore(path: string): Store {
+  return new Store(path);
+}

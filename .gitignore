@@ -1,0 +1,12 @@
+node_modules/
+out/
+# real medical documents never go into git
+eval/cases/*
+!eval/cases/.gitkeep
+.env
+data/
+*.db
+*.db-wal
+*.db-shm
+# Tesseract language data, downloaded on first run
+*.traineddata

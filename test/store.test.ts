@@ -1,0 +1,140 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { ImportError, openStore, parseDocDate } from "../src/store.js";
+
+const lab = (o: Record<string, unknown> = {}) => ({
+  file: "analiz.jpg",
+  patient_name: "Іваненко Марія Петрівна",
+  birth_date: "01.02.1980",
+  lab_name: "Лаб",
+  sample_date: "12.11.2026",
+  confirmed_at: "2026-11-13T10:00:00Z",
+  rows: [
+    { analyte: "Гемоглобин", value_text: "135", unit: "г/л", ref_text: "120 - 160", flag_printed: "none" },
+    { analyte: "Глюкоза", value_text: "6,4", unit: "ммоль/л", ref_text: "3,3 - 5,5", flag_printed: "high" },
+  ],
+  ...o,
+});
+
+const concl = (o: Record<string, unknown> = {}) => ({
+  file: "visnovok.jpg",
+  doc_type: "doctor_conclusion",
+  patient_name: "Іваненко Марія Петрівна",
+  birth_date: null,
+  document_date: "20.11.2026",
+  doctor_specialty: "кардіолог",
+  items: [
+    { section: "diagnosis", quote: "Гіпертонічна хвороба II стадії", icd10: "i11.9", drug: null, dose: null, page: 1 },
+    { section: "medication", quote: "Бісопролол 5 мг 1 раз на добу вранці", icd10: null, drug: "Бісопролол", dose: "5 мг 1 раз на добу", page: 1 },
+  ],
+  ...o,
+});
+
+describe("dates", () => {
+  it("parses dates as printed on forms", () => {
+    expect(parseDocDate("12.11.2026")).toBe("2026-11-12");
+    expect(parseDocDate("Дата: 3/4/26")).toBe("2026-04-03");
+    expect(parseDocDate("2026-11-12")).toBe("2026-11-12");
+    expect(parseDocDate("31.02.2026")).toBeNull();
+    expect(parseDocDate("вчера")).toBeNull();
+  });
+});
+
+describe("store", () => {
+  it("imports lab results and builds a series over time", () => {
+    const s = openStore(":memory:");
+    const r1 = s.importConfirmed(lab());
+    expect(r1.createdPatient).toBe(true);
+    // Later test, name written differently: same person.
+    const r2 = s.importConfirmed(lab({ patient_name: "ІВАНЕНКО М. П.", sample_date: "15.05.2027", rows: [
+      { analyte: "Гемоглобін (HGB)", value_text: "118", unit: "г/л", ref_text: "120 - 160", flag_printed: "low" },
+    ] }));
+    expect(r2.patientId).toBe(r1.patientId);
+    expect(r2.createdPatient).toBe(false);
+
+    const hgb = s.series(r1.patientId, "hgb");
+    expect(hgb.map((p) => [p.doc_date, p.value])).toEqual([["2026-11-12", 135], ["2027-05-15", 118]]);
+    const ov = s.analytesOverview(r1.patientId);
+    expect(ov.find((a) => a.analyte_id === "hgb")).toMatchObject({ count: 2, last_value: 118, out_of_range: true });
+    expect(ov.find((a) => a.analyte_id === "glucose")).toMatchObject({ last_value: 6.4, out_of_range: true });
+  });
+
+  it("never imports the same document twice", () => {
+    const s = openStore(":memory:");
+    s.importConfirmed(lab());
+    expect(() => s.importConfirmed(lab())).toThrow(/уже есть в базе/);
+  });
+
+  it("keeps the value the user corrected, not the original number", () => {
+    const s = openStore(":memory:");
+    const r = s.importConfirmed(lab({ rows: [{ analyte: "Гемоглобин", value_text: "135", value: 153, unit: "г/л", ref_text: null, edited_by_user: true }] }));
+    expect(s.series(r.patientId, "hgb")[0].value).toBe(135);
+  });
+
+  it("refuses a document of a different person, unless forced", () => {
+    const s = openStore(":memory:");
+    const r = s.importConfirmed(lab());
+    expect(() => s.importConfirmed(lab({ birth_date: "05.06.1990", sample_date: "01.01.2027" }))).toThrow(/даты рождения/);
+    expect(() => s.importConfirmed(lab({ patient_name: "Петренко Олена", sample_date: "01.01.2027" }), { patientId: r.patientId })).toThrow(ImportError);
+    const forced = s.importConfirmed(lab({ patient_name: "Петренко Олена", sample_date: "01.01.2027" }), { patientId: r.patientId, force: true });
+    expect(forced.patientId).toBe(r.patientId);
+  });
+
+  it("creates a separate patient for a different name", () => {
+    const s = openStore(":memory:");
+    s.importConfirmed(lab());
+    const r = s.importConfirmed(lab({ patient_name: "Петренко Олена", sample_date: "01.01.2027" }));
+    expect(r.createdPatient).toBe(true);
+    expect(s.listPatients()).toHaveLength(2);
+  });
+
+  it("needs a patient and a date when the document has none", () => {
+    const s = openStore(":memory:");
+    const first = s.importConfirmed(lab());
+    expect(() => s.importConfirmed(lab({ patient_name: null, sample_date: "01.01.2027" }))).toThrow(/нет имени пациента/);
+    expect(() => s.importConfirmed(lab({ sample_date: null }))).toThrow(/--date/);
+    const ok = s.importConfirmed(lab({ patient_name: null, sample_date: null }), { patientId: first.patientId, date: "02.02.2027" });
+    expect(ok.docDate).toBe("2027-02-02");
+  });
+
+  it("imports conclusions and lists diagnoses and medications", () => {
+    const s = openStore(":memory:");
+    const r = s.importConfirmed(concl());
+    const dx = s.items(r.patientId, ["diagnosis"]);
+    expect(dx[0]).toMatchObject({ doc_date: "2026-11-20", quote: "Гіпертонічна хвороба II стадії", icd10: "I11.9" });
+    expect(s.items(r.patientId, ["medication"])[0].drug).toBe("Бісопролол");
+  });
+
+  it("deletes a document with all its data", () => {
+    const s = openStore(":memory:");
+    const r = s.importConfirmed(lab());
+    expect(s.deleteDocument(r.documentId)).toBe(true);
+    expect(s.series(r.patientId, "hgb")).toEqual([]);
+  });
+
+  it("rejects files that are not confirmed data", () => {
+    const s = openStore(":memory:");
+    expect(() => s.importConfirmed({ hello: 1 })).toThrow(ImportError);
+    expect(() => s.importConfirmed({ rows: [{ analyte: 5 }] })).toThrow();
+  });
+});
+
+describe("db command line", () => {
+  it("imports files and prints the overview and a series", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "health-kite-db-"));
+    const db = join(dir, "t.db");
+    await writeFile(join(dir, "a.json"), JSON.stringify(lab()));
+    await writeFile(join(dir, "b.json"), JSON.stringify(concl()));
+    const run = (...a: string[]) =>
+      execFileSync(process.execPath, ["--import", "tsx", "src/db-cli.ts", ...a, "--db", db], { encoding: "utf8" });
+    expect(run("import", join(dir, "a.json"), join(dir, "b.json"))).toMatch(/пациент 1: Іваненко Марія Петрівна \(новый\)/);
+    const ov = run("overview");
+    expect(ov).toContain("Гемоглобин");
+    expect(ov).toContain("Гіпертонічна хвороба II стадії");
+    expect(ov).toContain("Бісопролол");
+    expect(run("series", "Глюкоза")).toMatch(/! 2026-11-12\s+6,4/);
+  }, 60_000);
+});
