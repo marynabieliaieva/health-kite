@@ -8,6 +8,7 @@ import { dirname } from "node:path";
 import { ANALYTES, findAnalyte } from "./analytes.js";
 import { renderDashboard, type DashboardData } from "./dashboard.js";
 import { buildReviewInput, createClaudeReviewer, verifyReview, type VerifiedReview } from "./review.js";
+import { createClaudeResearchModels, findResearch, PubMed, type ResearchResult } from "./research.js";
 import { ImportError, openStore, type Store } from "./store.js";
 
 const USAGE = `Команды (npm run db -- ...):
@@ -18,6 +19,7 @@ const USAGE = `Команды (npm run db -- ...):
   series <показатель> [--patient ID]                                  динамика одного показателя (hgb, glucose, "Гемоглобин"...)
   dashboard  [--patient ID] [--out out/dashboard.html]                страница с графиками и хронологией
   review     [--patient ID]                                           общий обзор от Claude (нужен вход в Anthropic) → в базу и в сводку
+  research   [--patient ID]                                           свежие исследования из PubMed по проблемам пациента (≤ 10) → в сводку
   delete <docId>                                                      удалить документ из базы
 Общее: --db <путь к базе> (по умолчанию data/health-kite.db)`;
 
@@ -45,6 +47,8 @@ function dashboardWithReview(store: Store, pid: number): DashboardData {
   const { hash, data } = buildReviewInput(store, pid);
   const r = store.latestReview<VerifiedReview>(pid);
   data.review = r ? { ...r, stale: r.data_hash !== hash } : null;
+  const rs = store.latestResearch<ResearchResult>(pid);
+  data.research = rs ? { ...rs, stale: rs.data_hash !== hash } : null;
   return data;
 }
 
@@ -145,6 +149,22 @@ async function main(): Promise<void> {
         await writeFile(file, renderDashboard(dashboardWithReview(store, pid)));
         console.log();
         console.log(`Обзор сохранён в базе и добавлен в сводку: ${file}`);
+        break;
+      }
+      case "research": {
+        const pid = patientId(store);
+        const { input, hash } = buildReviewInput(store, pid);
+        if (input.series.length === 0 && input.documents.length === 0) throw new ImportError("В базе нет данных");
+        console.log("Определяю проблемы по подтверждённым данным (без имени) и ищу в PubMed…");
+        const result = await findResearch(input, hash, { ...createClaudeResearchModels(), pubmed: new PubMed() });
+        store.saveResearch(pid, result);
+        for (const p of result.problems) console.log(`  проблема: ${p.label}  [PubMed: ${p.query}]`);
+        for (const s of result.studies) console.log(`• ${s.title} (${s.journal}, ${s.year})\n  ${s.url}`);
+        for (const n of result.notes) console.log(`  ${n}`);
+        const file = (flags.out as string) ?? "out/dashboard.html";
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, renderDashboard(dashboardWithReview(store, pid)));
+        console.log(`Найдено исследований: ${result.studies.length}. Сводка: ${file}`);
         break;
       }
       case "delete": {

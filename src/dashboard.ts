@@ -3,6 +3,8 @@
 // No external scripts or fonts — medical data never leaves the computer.
 import type { Store } from "./store.js";
 import type { VerifiedReview } from "./review.js";
+import type { ResearchResult } from "./research.js";
+import { beforeAfter, buildCourses, type BeforeAfter, type MedCourse } from "./medications.js";
 
 export interface DashPoint {
   date: string;
@@ -19,6 +21,7 @@ export interface DashPoint {
 
 export interface DashSeries {
   key: string;
+  analyte_id: string | null;
   name: string;
   unit: string | null;
   points: DashPoint[];
@@ -42,8 +45,14 @@ export interface DashboardData {
   documents: number;
   series: DashSeries[];
   items: DashItem[];
+  /** Drugs from conclusions, one course per drug, with prescription dates and doses. */
+  courses: MedCourse[];
+  /** Every drug × analyte pair: last value before the first prescription and values after it. */
+  links: BeforeAfter[];
   /** Latest saved review; `stale` = the data changed after it was written. */
   review?: (VerifiedReview & { stale: boolean }) | null;
+  /** Latest fresh-research block (PubMed). */
+  research?: (ResearchResult & { stale: boolean }) | null;
 }
 
 function outOfRange(v: number | null, cmp: string | null, lo: number | null, hi: number | null): "high" | "low" | null {
@@ -62,7 +71,7 @@ export function buildDashboardData(store: Store, patientId: number): DashboardDa
     // Different units are different series: values are never converted silently.
     const key = `${v.analyte_id ?? v.analyte.toLowerCase()}|${v.unit_norm ?? ""}`;
     let g = groups.get(key);
-    if (!g) groups.set(key, (g = { key, name: v.analyte, unit: v.unit, points: [] }));
+    if (!g) groups.set(key, (g = { key, analyte_id: v.analyte_id, name: v.analyte, unit: v.unit, points: [] }));
     g.name = v.analyte; // latest printed name
     g.unit = v.unit ?? g.unit;
     g.points.push({
@@ -89,12 +98,16 @@ export function buildDashboardData(store: Store, patientId: number): DashboardDa
     drug: i.drug,
     dose: i.dose,
   }));
+  const series = [...groups.values()];
+  const courses = buildCourses(items);
   return {
     patient: { id: p.id, name: p.full_name, birth_date: p.birth_date },
     generated_at: new Date().toISOString(),
     documents: store.listDocuments(patientId).length,
-    series: [...groups.values()],
+    series,
     items,
+    courses,
+    links: beforeAfter(courses, series),
   };
 }
 
@@ -108,28 +121,32 @@ export function renderDashboard(data: DashboardData): string {
     .split(String.fromCharCode(0x2028)).join(" ")
     .split(String.fromCharCode(0x2029)).join(" ");
   return `<!DOCTYPE html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="ru" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  // Dark theme by default; the reader's own choice (the "Тема" button) is remembered.
+  try { var t = localStorage.getItem("health-kite-theme"); if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t); } catch (e) {}
+</script>
 <title>health-kite — ${esc(data.patient.name)}</title>
 <style>
 .viz-root {
   color-scheme: light;
   --page: #f9f9f9; --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666;
   --grid: #e7e7e7; --axis: #c2c2c2; --band: #efefef; --border: rgba(11,11,11,0.10);
-  --series-1: #257de0; --critical: #dc3c3d; --warning: #fbb315; --serious: #f18a59; --good-text: #006c10;
+  --series-1: #257de0; --critical: #dc3c3d; --warning: #fbb315; --serious: #f18a59; --good-text: #006c10; --med: #00b894;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
     color-scheme: dark;
     --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
     --grid: #303030; --axis: #474747; --band: #262626; --border: rgba(255,255,255,0.10);
-    --series-1: #338ced; --good-text: #53c556;
+    --series-1: #338ced; --good-text: #53c556; --med: #00a888;
   }
 }
 :root[data-theme="dark"] .viz-root {
   color-scheme: dark;
   --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
   --grid: #303030; --axis: #474747; --band: #262626; --border: rgba(255,255,255,0.10);
-  --series-1: #338ced; --good-text: #53c556;
+  --series-1: #338ced; --good-text: #53c556; --med: #00a888;
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
@@ -173,6 +190,18 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
 .ver { font-size: 12px; margin-left: 6px; } .ver.verified { color: var(--good-text); } .ver.check { color: var(--text-primary); }
 .ev { font-size: 12px; color: var(--text-secondary); margin: 4px 0 0; padding-left: 18px; }
 .q { margin-top: 6px; } .q b { font-weight: 600; }
+.medlabel { fill: var(--text-secondary); font-size: 11px; }
+.meds .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.meds select { font: inherit; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+.meds .pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 12px; }
+.ba { font-size: 13px; margin-top: 6px; } .ba b { font-weight: 600; }
+.caution { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+.course { padding: 8px 0; border-top: 1px solid var(--grid); } .course:first-child { border-top: 0; }
+.swatch { display: inline-block; width: 14px; height: 6px; border-radius: 3px; background: var(--med); margin-right: 6px; vertical-align: middle; }
+.study { padding: 10px 0; border-top: 1px solid var(--grid); } .study:first-of-type { border-top: 0; }
+.study .topic { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--band); }
+.study .t { font-weight: 600; margin: 4px 0 2px; } .study .src { font-size: 12px; color: var(--text-secondary); }
+.study p { margin: 4px 0; } .study a { color: var(--series-1); word-break: break-all; font-size: 13px; }
 .stale { background: var(--band); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
 </style></head>
 <body><div class="viz-root">
@@ -193,10 +222,14 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
 <div class="alerts" id="alerts"></div>
 <h2>Обзор: что видно по всем данным</h2>
 <div class="review" id="review"></div>
+<h2>Препараты и показатели</h2>
+<div class="review meds" id="meds"></div>
 <h2>Показатели во времени</h2>
 <div class="grid" id="charts"></div>
 <h2>Заключения и исследования</h2>
 <div class="timeline" id="timeline"></div>
+<h2>Свежие исследования по проблемам пациента</h2>
+<div class="review" id="research"></div>
 <div class="foot">Построено по подтверждённым данным health-kite. Нормы — те, что напечатаны в бланках лабораторий. Это обзор для разговора с врачом, а не диагноз.</div>
 </div>
 <script id="data" type="application/json">${json}</script>
@@ -258,7 +291,7 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
     var from = cutoff();
     var inRange = function (d) { return !from || d >= from; };
     var series = DATA.series.map(function (s) {
-      return { key: s.key, name: s.name, unit: s.unit, points: s.points.filter(function (p) { return inRange(p.date); }) };
+      return { key: s.key, analyte_id: s.analyte_id, name: s.name, unit: s.unit, points: s.points.filter(function (p) { return inRange(p.date); }) };
     }).filter(function (s) { return s.points.length > 0; });
     var items = DATA.items.filter(function (i) { return inRange(i.date); });
 
@@ -316,6 +349,134 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
 
     timeline(items);
     reviewSection();
+    medsSection(xMin, xMax);
+    researchSection();
+  }
+
+  // ---------- fresh research from PubMed (not affected by the period filter) ----------
+  function researchSection() {
+    var root = document.getElementById("research");
+    root.replaceChildren();
+    var r = DATA.research;
+    if (!r) { root.appendChild(el("div", { class: "muted" }, "Подборка ещё не составлена. Запустите: npm run db -- research")); return; }
+    if (r.stale) root.appendChild(el("div", { class: "stale" }, "После подборки в базу добавились данные — список проблем мог измениться. Обновить: npm run db -- research"));
+    if (!r.studies.length) root.appendChild(el("div", { class: "muted" }, "Подходящих свежих исследований не нашлось."));
+    r.studies.forEach(function (s) {
+      var d = el("div", { class: "study" });
+      d.appendChild(el("span", { class: "topic" }, s.problem));
+      d.appendChild(el("div", { class: "t" }, s.title));
+      d.appendChild(el("div", { class: "src" }, s.journal + " · " + s.year + " · " + s.type));
+      d.appendChild(el("p", null, s.summary));
+      s.checks.forEach(function (c) { d.appendChild(el("div", { class: "note" }, "⚠ " + c.message)); });
+      // only PubMed links are shown, built from the article id
+      if (/^[0-9]+$/.test(s.pmid) && s.url === "https://pubmed.ncbi.nlm.nih.gov/" + s.pmid + "/") d.appendChild(el("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, s.url));
+      root.appendChild(d);
+    });
+    r.notes.forEach(function (n) { root.appendChild(el("div", { class: "note" }, n)); });
+    root.appendChild(el("div", { class: "note", style: "margin-top:8px" },
+      "Подобрано " + fmtDate(r.created_at.slice(0, 10)) + " в PubMed (Национальная медицинская библиотека США): систематические обзоры, метаанализы, рандомизированные исследования и клинические рекомендации за последние 3 года. Пересказ — " + r.model + " по аннотации. В PubMed отправлялись только медицинские термины: " +
+      r.problems.map(function (p) { return p.query; }).join("; ") + ". Исследования описывают группы людей, а не вас лично — обсуждайте с врачом."));
+  }
+
+  function seriesByKey(k) { for (var i = 0; i < DATA.series.length; i++) if (DATA.series[i].key === k) return DATA.series[i]; return null; }
+  function linkFor(courseId, seriesKey) {
+    for (var i = 0; i < DATA.links.length; i++) if (DATA.links[i].course === courseId && DATA.links[i].series === seriesKey) return DATA.links[i];
+    return null;
+  }
+  function outMark(o) { return o === "high" ? " ▲" : o === "low" ? " ▼" : ""; }
+
+  function pairCard(course, s, xMin, xMax) {
+    var c = el("div", { class: "card" });
+    c.appendChild(el("h3", null, course.name + " → " + s.name + (s.unit ? ", " + s.unit : "")));
+    var num = s.points.filter(function (p) { return p.value !== null; });
+    var box = el("div", { class: "chart" });
+    c.appendChild(box);
+    var lo = Math.min(xMin, Date.parse(course.events[0].date + "T00:00:00Z")), hi = xMax;
+    requestAnimationFrame(function () { drawChart(box, s, num, lo, hi, [course]); });
+    var l = linkFor(course.id, s.key);
+    var ba = el("div", { class: "ba" });
+    if (l && l.before) {
+      ba.appendChild(el("b", null, "До назначения: "));
+      ba.appendChild(document.createTextNode(l.before.text + " " + (s.unit || "") + outMark(l.before.out) + " (" + fmtDate(l.before.date) + ")"));
+    } else {
+      ba.appendChild(el("b", null, "До назначения: "));
+      ba.appendChild(document.createTextNode("анализов нет"));
+    }
+    ba.appendChild(el("br"));
+    ba.appendChild(el("b", null, "После: "));
+    ba.appendChild(document.createTextNode(l && l.after.length
+      ? l.after.map(function (p) { return p.text + outMark(p.out) + " (" + fmtDate(p.date) + ")"; }).join(" → ")
+      : "анализов ещё нет"));
+    c.appendChild(ba);
+    if (l && !l.expected) c.appendChild(el("div", { class: "caution" }, "Этот показатель обычно не связывают с этим препаратом — пара выбрана вручную."));
+    return c;
+  }
+
+  function medsSection(xMin, xMax) {
+    var root = document.getElementById("meds");
+    root.replaceChildren();
+    if (!DATA.courses.length) {
+      root.appendChild(el("div", { class: "muted" }, "В подтверждённых выписках нет назначенных препаратов."));
+      return;
+    }
+    root.appendChild(el("div", { class: "caution", style: "margin:0 0 10px" },
+      "Полоса начинается с даты первого назначения по выписке и идёт до конца данных: когда приём реально начался и закончился, выписки не говорят. Совпадение по времени — не доказательство, что изменение вызвано препаратом. Обсуждайте с врачом."));
+
+    // free choice of any drug × any analyte
+    var controls = el("div", { class: "controls" });
+    var selC = el("select", { "aria-label": "Препарат" });
+    DATA.courses.forEach(function (c) { selC.appendChild(el("option", { value: c.id }, c.name)); });
+    var selS = el("select", { "aria-label": "Показатель" });
+    function fillSeries() {
+      selS.replaceChildren();
+      var c = DATA.courses.filter(function (x) { return x.id === selC.value; })[0];
+      var expected = DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; });
+      var others = DATA.series.filter(function (s) { return expected.indexOf(s) < 0; });
+      if (expected.length) {
+        var g1 = el("optgroup", { label: "обычно связан с препаратом" });
+        expected.forEach(function (s) { g1.appendChild(el("option", { value: s.key }, s.name + (s.unit ? ", " + s.unit : ""))); });
+        selS.appendChild(g1);
+      }
+      var g2 = el("optgroup", { label: "другие показатели" });
+      others.forEach(function (s) { g2.appendChild(el("option", { value: s.key }, s.name + (s.unit ? ", " + s.unit : ""))); });
+      selS.appendChild(g2);
+    }
+    controls.appendChild(el("span", { class: "muted" }, "Сравнить"));
+    controls.appendChild(selC);
+    controls.appendChild(el("span", { class: "muted" }, "с показателем"));
+    controls.appendChild(selS);
+    root.appendChild(controls);
+    var chosen = el("div", { class: "pairs" });
+    root.appendChild(chosen);
+    function showChosen() {
+      chosen.replaceChildren();
+      var c = DATA.courses.filter(function (x) { return x.id === selC.value; })[0];
+      var s = seriesByKey(selS.value);
+      if (c && s) chosen.appendChild(pairCard(c, s, xMin, xMax));
+    }
+    selC.addEventListener("change", function () { fillSeries(); showChosen(); });
+    selS.addEventListener("change", showChosen);
+    fillSeries();
+    showChosen();
+
+    // every drug with its prescriptions as written
+    var list = el("div", { style: "margin-top:14px" });
+    DATA.courses.forEach(function (c) {
+      var d = el("div", { class: "course" });
+      var h = el("div");
+      h.appendChild(el("span", { class: "swatch" }));
+      h.appendChild(el("b", null, c.name));
+      var targets = DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; }).map(function (s) { return s.name; });
+      h.appendChild(el("span", { class: "muted" }, targets.length ? " · связанные показатели: " + targets.join(", ") : " · связанных показателей в базе нет"));
+      d.appendChild(h);
+      var ul = el("ul", { class: "ev" });
+      c.events.forEach(function (e) {
+        ul.appendChild(el("li", null, fmtDate(e.date) + (e.who ? " · " + e.who : "") + " · «" + e.quote + "» · документ №" + e.doc));
+      });
+      d.appendChild(ul);
+      list.appendChild(d);
+    });
+    root.appendChild(list);
   }
 
   // ---------- Claude's review (covers all data, not affected by the period filter) ----------
@@ -381,7 +542,8 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
     if (num.length) {
       var box = el("div", { class: "chart" });
       c.appendChild(box);
-      requestAnimationFrame(function () { drawChart(box, s, num, xMin, xMax); });
+      var lanes = DATA.courses.filter(function (c) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; });
+      requestAnimationFrame(function () { drawChart(box, s, num, xMin, xMax, lanes); });
     } else {
       c.appendChild(el("div", { class: "note" }, "Нечисловые результаты — только в таблице."));
     }
@@ -409,9 +571,20 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
     return d;
   }
 
-  function drawChart(box, s, pts, xMin, xMax) {
-    var W = Math.max(box.clientWidth, 280), H = 170;
-    var m = { l: 44, r: 64, t: 16, b: 26 };
+  // "Левотироксин: 25 мкг с 20.12.2025 → 50 мкг с 20.06.2026" — every prescription with its own date
+  function shortDose(d) { var m = d && /\\d+(?:[.,]\\d+)?\\s*[^\\s\\d]+/.exec(d); return m ? m[0] : (d || ""); }
+  function laneText(c) {
+    return c.name + ": " + c.events.map(function (e) {
+      var d = shortDose(e.dose);
+      return (d ? d + " " : "") + "с " + fmtDate(e.date);
+    }).join(" → ");
+  }
+
+  function drawChart(box, s, pts, xMin, xMax, lanes) {
+    lanes = lanes || [];
+    var LANE = 20;
+    var W = Math.max(box.clientWidth, 280), H = 170 + lanes.length * LANE;
+    var m = { l: 44, r: 64, t: 16 + lanes.length * LANE, b: 26 };
     var last = pts[pts.length - 1];
     var lo = last.lo, hi = last.hi;
     var vals = pts.map(function (p) { return p.value; });
@@ -463,6 +636,30 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
       g.appendChild(svg("text", { x: px, y: H - m.b + 15, "text-anchor": "middle" }, x[1]));
     });
     root.appendChild(g);
+
+    // medication lanes above the plot: a bar from the first prescription onward, a tick at every
+    // prescription (dose changes), a hairline through the plot at each, and a visible text label
+    lanes.forEach(function (c, li) {
+      var yLane = 6 + li * LANE;
+      var left = m.l, right = W - m.r;
+      var xs = c.events.map(function (e) { return Math.min(Math.max(X(e.date), left), right); });
+      var lane = svg("g", {});
+      lane.appendChild(svg("rect", { x: xs[0], y: yLane + 9, width: Math.max(2, right - xs[0]), height: 6, rx: 3, fill: "var(--med)", opacity: 0.35 }));
+      c.events.forEach(function (e, i) {
+        var tk = svg("rect", { x: xs[i] - 1.5, y: yLane + 6, width: 3, height: 12, rx: 1.5, fill: "var(--med)" });
+        tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + e.dose : "") + " — «" + e.quote + "», документ №" + e.doc));
+        lane.appendChild(tk);
+        lane.appendChild(svg("line", { x1: xs[i], x2: xs[i], y1: m.t, y2: H - m.b, stroke: "var(--med)", "stroke-width": 1, opacity: 0.5 }));
+      });
+      var label = svg("text", { x: xs[0], y: yLane + 4, class: "medlabel" }, laneText(c, false));
+      lane.appendChild(label);
+      root.appendChild(lane);
+      // keep the label inside the chart: shift left if it overflows on the right
+      requestAnimationFrame(function () {
+        var w = label.getComputedTextLength ? label.getComputedTextLength() : 0;
+        if (xs[0] + w > W - 4) label.setAttribute("x", Math.max(4, W - 4 - w));
+      });
+    });
 
     // the line (2px) and the points (r 4.5 + 2px surface ring); out-of-range points in the status color
     if (pts.length > 1) {
@@ -553,9 +750,9 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
 
   document.getElementById("period").addEventListener("change", render);
   document.getElementById("theme").addEventListener("click", function () {
-    var cur = document.documentElement.getAttribute("data-theme");
-    var dark = cur ? cur === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-    document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
+    var next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("health-kite-theme", next); } catch (e) {}
   });
   var rt;
   window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(render, 150); });

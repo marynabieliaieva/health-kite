@@ -3,6 +3,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { buildDashboardData, renderDashboard } from "../src/dashboard.js";
 import { buildReviewInput, verifyReview } from "../src/review.js";
+import { findResearch, PubMed, type ResearchResult } from "../src/research.js";
 import { openStore } from "../src/store.js";
 
 const PATIENT = "Демо Пацієнтка Тестова";
@@ -52,6 +53,26 @@ store.importConfirmed({
     { section: "diagnosis", quote: "Порушення глікемії натще", icd10: "R73.0" },
     { section: "medication", quote: "Левотироксин 25 мкг вранці натще", drug: "Левотироксин", dose: "25 мкг вранці" },
     { section: "recommendation", quote: "Контроль ТТГ через 3 місяці" },
+  ],
+});
+store.importConfirmed({
+  doc_type: "doctor_conclusion",
+  patient_name: PATIENT,
+  document_date: "02.05.2025",
+  doctor_specialty: "терапевт",
+  items: [
+    { section: "diagnosis", quote: "Залізодефіцитна анемія легкого ступеня", icd10: "D50.9" },
+    { section: "medication", quote: "Сорбіфер Дурулес 1 таб 2 рази на добу 3 місяці", drug: "Сорбіфер Дурулес", dose: "1 таб 2 рази на добу" },
+  ],
+});
+store.importConfirmed({
+  doc_type: "doctor_conclusion",
+  patient_name: PATIENT,
+  document_date: "20.06.2026",
+  doctor_specialty: "ендокринолог",
+  items: [
+    { section: "diagnosis", quote: "Субклінічний гіпотиреоз", icd10: "E02" },
+    { section: "medication", quote: "Левотироксин 50 мкг вранці натще", drug: "Левотироксин", dose: "50 мкг вранці" },
   ],
 });
 store.importConfirmed({
@@ -133,8 +154,41 @@ const review = verifyReview(
 );
 store.saveReview(pid, review);
 
+// Fresh research: REAL PubMed search; problems are given by hand and, instead of Claude's retelling,
+// the first two sentences of each abstract are shown (marked as such). Needs internet; skipped offline.
+let research: ResearchResult | null = null;
+try {
+  const firstTwo = (t: string) => (t.match(/[^.!?]+[.!?]+(\s|$)/g) ?? [t]).slice(0, 2).join(" ").trim();
+  research = await findResearch(input, hash, {
+    pubmed: new PubMed(),
+    model: "пример без модели: первые 2 предложения аннотации",
+    findProblems: async () => [
+      {
+        label: "Субклинический гипотиреоз",
+        query: "subclinical hypothyroidism levothyroxine adults",
+        evidence: [{ kind: "item", series_key: null, date: null, doc: endo, quote: "Субклінічний гіпотиреоз" }],
+      },
+      {
+        label: "Нарушение гликемии натощак",
+        query: "impaired fasting glucose prediabetes progression prevention",
+        evidence: [{ kind: "item", series_key: null, date: null, doc: endo, quote: "Порушення глікемії натще" }],
+      },
+      {
+        label: "Железодефицит",
+        query: "iron deficiency anemia oral iron supplementation adults",
+        evidence: [{ kind: "lab", series_key: key("Феритин"), date: "2025-04-22", doc: null, quote: null }],
+      },
+    ],
+    summarize: async (_p, articles) => articles.map((a) => ({ pmid: a.pmid, relevant: true, summary: firstTwo(a.abstract) })),
+  });
+  store.saveResearch(pid, research);
+} catch (e) {
+  console.log("PubMed недоступен, блок исследований пропущен:", e instanceof Error ? e.message : e);
+}
+
 const data = buildDashboardData(store, pid);
 data.review = { ...review, stale: false };
+data.research = research && { ...research, stale: false };
 await writeFile("out/demo-dashboard.html", renderDashboard(data));
 store.close();
 console.log("Демо (выдуманные данные): out/demo-dashboard.html, база out/demo.db");

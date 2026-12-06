@@ -45,6 +45,16 @@ export interface ReviewInput {
     who: string | null;
     items: { section: string; quote: string; icd10: string | null; drug: string | null; dose: string | null }[];
   }[];
+  /**
+   * Drugs from the conclusions with the analytes they usually affect, and the values of those
+   * analytes before the first prescription and after it — matched by date in code.
+   * Prescription dates only: actual start/stop of intake is unknown.
+   */
+  medications: {
+    name: string;
+    prescriptions: { date: string; dose: string | null; doc: number }[];
+    related: { series_key: string; before: { date: string; value_text: string } | null; after: { date: string; value_text: string }[] }[];
+  }[];
 }
 
 export function buildReviewInput(store: Store, patientId: number, today = new Date().toISOString().slice(0, 10)): { input: ReviewInput; hash: string; data: DashboardData } {
@@ -82,7 +92,18 @@ export function buildReviewInput(store: Store, patientId: number, today = new Da
     d.items.push({ section: i.section, quote: i.quote, icd10: i.icd10, drug: i.drug, dose: i.dose });
   }
   const birth = /(\d{4})/.exec(data.patient.birth_date ?? "");
-  const input: ReviewInput = { birth_year: birth ? Number(birth[1]) : null, today, series, documents: [...docs.values()] };
+  const medications: ReviewInput["medications"] = data.courses.map((c) => ({
+    name: c.name,
+    prescriptions: c.events.map((e) => ({ date: e.date, dose: e.dose, doc: e.doc })),
+    related: data.links
+      .filter((l) => l.course === c.id && l.expected)
+      .map((l) => ({
+        series_key: l.series,
+        before: l.before && { date: l.before.date, value_text: l.before.text },
+        after: l.after.map((p) => ({ date: p.date, value_text: p.text })),
+      })),
+  }));
+  const input: ReviewInput = { birth_year: birth ? Number(birth[1]) : null, today, series, documents: [...docs.values()], medications };
   // The hash ignores `today`: a review goes stale when the DATA changes, not the calendar.
   const hash = createHash("sha256").update(JSON.stringify({ ...input, today: null })).digest("hex");
   return { input, hash, data };
@@ -129,6 +150,7 @@ Rules:
 - General medical knowledge is allowed only to explain how records relate, and must be marked as general ("в целом", "обычно").
 - Write in simple, calm Russian without jargon; explain any medical term in plain words.
 - Prefer few, meaningful findings over many trivial ones. If the data is too thin for a conclusion, say so in data_gaps.
+- medications[].related pairs a drug with the analytes it usually affects, by date (values before the first prescription vs after). Only the prescription date is known, not when intake really started or stopped — say so, and never claim the drug caused a change.
 - severity: discuss_soon only for a value far outside its range or a clear worsening trend; otherwise attention or info.`;
 
 export function createClaudeReviewer(client = new Anthropic()): Reviewer {

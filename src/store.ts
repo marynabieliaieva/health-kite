@@ -75,6 +75,14 @@ CREATE TABLE IF NOT EXISTS reviews (
   data_hash   TEXT NOT NULL,              -- which data the review was written for
   body        TEXT NOT NULL               -- verified review, JSON
 );
+
+CREATE TABLE IF NOT EXISTS research (
+  id          INTEGER PRIMARY KEY,
+  patient_id  INTEGER NOT NULL REFERENCES patients(id),
+  created_at  TEXT NOT NULL,
+  data_hash   TEXT NOT NULL,
+  body        TEXT NOT NULL               -- studies found on PubMed, JSON
+);
 `;
 
 // ---------- input: confirmed.json from the review reports ----------
@@ -428,6 +436,18 @@ export class Store {
 
   latestReview<T = unknown>(patientId: number): T | null {
     const r = this.db.prepare("SELECT body FROM reviews WHERE patient_id = ? ORDER BY id DESC LIMIT 1").get(patientId) as { body: string } | undefined;
+    return r ? (JSON.parse(r.body) as T) : null;
+  }
+
+  saveResearch(patientId: number, r: { created_at: string; data_hash: string }): number {
+    const res = this.db
+      .prepare("INSERT INTO research(patient_id, created_at, data_hash, body) VALUES (?, ?, ?, ?)")
+      .run(patientId, r.created_at, r.data_hash, JSON.stringify(r));
+    return Number(res.lastInsertRowid);
+  }
+
+  latestResearch<T = unknown>(patientId: number): T | null {
+    const r = this.db.prepare("SELECT body FROM research WHERE patient_id = ? ORDER BY id DESC LIMIT 1").get(patientId) as { body: string } | undefined;
     return r ? (JSON.parse(r.body) as T) : null;
   }
 

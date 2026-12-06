@@ -65,11 +65,17 @@ export function normalizeUnit(unit: string | null | undefined): string | null {
   return u;
 }
 
+/** Ukrainian and Russian spellings differ by a few letters: "гемоглобін" = "гемоглобин". */
+function foldUkr(s: string): string {
+  return s.toLowerCase().replace(/[іїы]/g, "и").replace(/є/g, "е").replace(/ґ/g, "г").replace(/ё/g, "е");
+}
+
 export function findAnalyte(name: string): AnalyteInfo | null {
-  const n = name.toLowerCase();
+  const n = foldUkr(name);
   let best: { a: AnalyteInfo; len: number } | null = null;
   for (const a of ANALYTES) {
-    for (const alias of a.aliases) {
+    for (const rawAlias of a.aliases) {
+      const alias = foldUkr(rawAlias);
       const hit = alias.length <= 3 ? new RegExp(`(^|[^\\p{L}])${escapeRe(alias)}([^\\p{L}]|$)`, "u").test(n) : n.includes(alias);
       if (hit && (!best || alias.length > best.len)) best = { a, len: alias.length };
     }
