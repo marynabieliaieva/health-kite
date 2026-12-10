@@ -20,5 +20,26 @@ button.eye[aria-pressed=true] { border-color:var(--accent); }
 <h1>Пациенты</h1>
 <div class="muted">По номеру. Сводка каждого пациента зашифрована и открывается паролем.</div>
 <div class="list"><a class="pat" href="p/1263/"><span class="num">№ 1263</span><span class="muted">🔒 вход</span></a><a class="pat" href="p/4186/"><span class="num">№ 4186</span><span class="muted">🔒 вход</span></a></div>
-<p class="muted" style="font-size:13px;margin-top:24px">Обновлено 10.12.2026, 22:30</p>
-</main></body></html>
+<p class="muted" style="font-size:13px;margin-top:24px">Обновлено 10.12.2026, 22:35</p>
+</main><div id="hk-zoom" style="position:fixed;right:8px;top:8px;z-index:9999;display:flex;gap:6px;font:14px system-ui,sans-serif">
+<button type="button" data-z="-1" aria-label="Мельче" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A−</button>
+<button type="button" data-z="1" aria-label="Крупнее" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A+</button>
+</div>
+<script>
+(function () {
+  var KEY = "health-kite-zoom", STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 3.5, 4];
+  var touch = window.matchMedia && matchMedia("(pointer: coarse)").matches;
+  var z = parseFloat(localStorage.getItem(KEY) || "") || (touch ? 3 : 1);
+  function apply() { document.documentElement.style.zoom = String(z); }
+  apply();
+  document.querySelectorAll("#hk-zoom button").forEach(function (b) {
+    b.onclick = function () {
+      var i = STEPS.indexOf(z); if (i < 0) i = STEPS.indexOf(1);
+      i = Math.max(0, Math.min(STEPS.length - 1, i + Number(b.dataset.z)));
+      z = STEPS[i];
+      try { localStorage.setItem(KEY, String(z)); } catch (e) {}
+      apply();
+    };
+  });
+})();
+</script></body></html>
