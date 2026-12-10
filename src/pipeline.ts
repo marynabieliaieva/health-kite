@@ -1,8 +1,10 @@
 // The whole recognition flow for one document (a PDF, or one or more photos = pages):
 // load → quality gate → classify → type-specific extraction → verification.
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { extname } from "node:path";
-import { readPdfText } from "./pdf.js";
+import { readPdfText, renderPdfPages } from "./pdf.js";
 import { checkQuality, prepareForModel } from "./quality.js";
 import { ocrPages } from "./ocr.js";
 import { createClaudeExtractor, createClaudeRowReader, type Extractor, type PageInput, type RowReader } from "./extract.js";
@@ -46,6 +48,8 @@ export interface PipelineOptions {
   /** Zoomed re-reading of doubtful lab rows (photos only). Pass `false` to switch off. */
   rowReader?: RowReader | false;
   ocr?: (pages: Buffer[]) => Promise<Evidence>;
+  /** Tesseract languages, e.g. "ces+eng". Default: Czech, Ukrainian, Russian, English. */
+  ocrLangs?: string;
 }
 
 export type DocumentResult = PipelineResult | ConclusionResult;
@@ -66,12 +70,16 @@ async function load(files: string[], opts: PipelineOptions): Promise<Loaded> {
   if (files.length === 1 && extname(files[0]).toLowerCase() === ".pdf") {
     const data = new Uint8Array(await readFile(files[0]));
     const text = await readPdfText(data.slice());
-    if (!text) {
-      throw new Error(
-        "В PDF нет текстового слоя (это скан). Попросите электронный PDF или сфотографируйте страницы и передайте фото.",
-      );
+    if (text) {
+      return { file: files[0], source: "pdf-text", input: { kind: "pdf", data }, quality: null, pages: [], evidence: Promise.resolve(text.evidence) };
     }
-    return { file: files[0], source: "pdf-text", input: { kind: "pdf", data }, quality: null, pages: [], evidence: Promise.resolve(text.evidence) };
+    // A scan: render the pages and read them like photos. No photo quality gate — a scanner
+    // gives an even, flat page, and a mostly empty page would look "blurry" to the sharpness check.
+    const rendered = await renderPdfPages(data.slice());
+    const pages = await Promise.all(rendered.map((b) => prepareForModel(b)));
+    const evidence = opts.ocr ? opts.ocr(pages) : cachedOcr([Buffer.from(data)], opts.ocrLangs, () => ocrPages(pages, opts.ocrLangs));
+    evidence.catch(() => {});
+    return { file: files[0], source: "ocr", input: { kind: "images", pages }, quality: null, pages, evidence };
   }
 
   for (const f of files) {
@@ -83,10 +91,31 @@ async function load(files: string[], opts: PipelineOptions): Promise<Loaded> {
   if (bad.length > 0 && !opts.force) throw new QualityError(bad);
 
   const pages = await Promise.all(originals.map((b) => prepareForModel(b)));
-  const evidence = (opts.ocr ?? ocrPages)(pages);
+  const evidence = opts.ocr ? opts.ocr(pages) : cachedOcr(originals, opts.ocrLangs, () => ocrPages(pages, opts.ocrLangs));
   evidence.catch(() => {}); // awaited later; avoid an unhandled rejection in the meantime
   const worst = reports.reduce((a, b) => (b.sharpness < a.sharpness ? b : a));
   return { file: files.join(", "), source: "ocr", input: { kind: "images", pages }, quality: worst, pages, evidence };
+}
+
+/**
+ * OCR is the slow step and is deterministic for the same file and languages, so its result can be
+ * cached on disk (set HEALTH_KITE_OCR_CACHE to a folder). Useful when one file holds several documents.
+ */
+function cachedOcr(files: Buffer[], langs: string | undefined, run: () => Promise<Evidence>): Promise<Evidence> {
+  const dir = process.env.HEALTH_KITE_OCR_CACHE;
+  if (!dir) return run();
+  const h = createHash("sha256");
+  for (const b of files) h.update(b);
+  h.update(`|${langs ?? "default"}|v3-red+grey`); // bump when OCR preprocessing changes
+  const path = join(dir, `${h.digest("hex")}.json`);
+  return readFile(path, "utf8")
+    .then((t) => JSON.parse(t) as Evidence)
+    .catch(async () => {
+      const ev = await run();
+      await mkdir(dir, { recursive: true });
+      await writeFile(path, JSON.stringify(ev));
+      return ev;
+    });
 }
 
 export async function processDocument(files: string[], opts: PipelineOptions = {}): Promise<DocumentResult> {

@@ -4,6 +4,7 @@
 //  3) pass common-sense checks (plausible range, units, flag vs range, differential = 100%).
 import { findAnalyte, normalizeUnit } from "./analytes.js";
 import { numbersIn, parseLabNumber, parseRange } from "./numbers.js";
+import { similarWord } from "./textmatch.js";
 import type { Bbox, Check, Evidence, Extraction, ExtractedRow, TextToken, VerifiedRow } from "./types.js";
 
 const LOW_OCR_CONFIDENCE = 80;
@@ -16,7 +17,7 @@ export interface MergedRow {
 }
 
 function rowKey(r: ExtractedRow): string {
-  const a = findAnalyte(r.analyte);
+  const a = findAnalyte(r.analyte, r.unit);
   const name = a ? a.id : r.analyte.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
   return `${r.page}|${name}|${normalizeUnit(r.unit) ?? ""}`;
 }
@@ -73,20 +74,41 @@ export function mergePasses(passes: Extraction[]): MergedRow[] {
 
 // ---------- 2. grounding in the deterministic reading ----------
 
+const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
 function nameWords(name: string): string[] {
-  return name
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((w) => w.length >= 3 && !/^\d+$/.test(w));
+  const all = fold(name).split(/[^\p{L}\p{N}]+/u).filter((w) => !/^\d+$/.test(w));
+  const long = all.filter((w) => w.length >= 3);
+  // A short name like "U_pH" has no long word: then its two-letter word names the row ("ph").
+  return long.length ? long : all.filter((w) => w.length === 2);
 }
 
 function tokenMatchesName(tok: TextToken, words: string[]): boolean {
-  const t = tok.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
-  if (t.length < 3) return false;
-  return words.some((w) => {
-    const stem = w.slice(0, Math.min(w.length, 5));
-    return t.startsWith(stem) || w.startsWith(t.slice(0, 5));
-  });
+  // "S_Glukóza" → ["s", "glukoza"]: specimen prefixes and punctuation split the token into parts.
+  const all = fold(tok.text).split(/[^\p{L}\p{N}]+/u);
+  if (all.some((t) => t.length === 2 && words.includes(t))) return true; // short names match exactly
+  const parts = all.filter((p) => p.length >= 3);
+  return parts.some((t) =>
+    words.some((w) => {
+      if (w.length < 3) return false;
+      const stem = w.slice(0, Math.min(w.length, 5));
+      if (t.startsWith(stem) || w.startsWith(t.slice(0, 5))) return true;
+      // OCR glued the name to a neighbour: "BlymfocytyCD19+", "PomércD4:CD8" — a long word or a code
+      // with digits ("cd19") inside the token still names the row.
+      if ((w.length >= 6 || (/\d/.test(w) && /\p{L}/u.test(w))) && t.includes(w)) return true;
+      // One misread letter at the start ("Зритроциты" for "Эритроциты") still names the same row.
+      return w.length >= 6 && t.length >= 6 && similarWord(w.slice(0, 6), t.slice(0, 6));
+    }),
+  );
+}
+
+/**
+ * "B_Neutrofily #" (absolute count) and "B_Neutrofily" (fraction) share every word: only the "#" tells
+ * them apart. A row fits the name only if both carry "#" or neither does.
+ */
+const hasCountMark = (s: string) => s.includes("#");
+function markFits(name: string, rowTokens: TextToken[]): boolean {
+  return hasCountMark(name) === rowTokens.some((t) => hasCountMark(t.text));
 }
 
 function sameRow(a: TextToken, b: TextToken): boolean {
@@ -109,9 +131,19 @@ export function locateRow(row: ExtractedRow, evidence: Evidence, valueTokens: Te
   const anchor = valueTokens.find((t) => t.bbox);
   const words = nameWords(row.analyte);
   const nameTok = evidence.tokens.filter((t) => t.page === row.page && t.bbox && tokenMatchesName(t, words));
-  const boxes = anchor
-    ? [anchor, ...nameTok.filter((n) => sameRow(n, anchor))].map((t) => t.bbox!)
-    : nameTok.slice(0, 1).map((t) => t.bbox!);
+  let boxes: Bbox[];
+  if (anchor) {
+    boxes = [anchor, ...nameTok.filter((n) => sameRow(n, anchor))].map((t) => t.bbox!);
+  } else {
+    // No value found: point at the name only if one row carries ALL words of the name.
+    // "Tc lymfocyty CD3+ CD8+" must not stand in for "B lymfocyty CD19+" or "Poměr CD4 : CD8".
+    const rowOf = (n: TextToken) => nameTok.filter((m) => sameRow(m, n));
+    const lineOf = (n: TextToken) => evidence.tokens.filter((m) => m.page === n.page && sameRow(m, n));
+    const full = nameTok.find(
+      (n) => words.every((w) => rowOf(n).some((m) => tokenMatchesName(m, [w]))) && markFits(row.analyte, lineOf(n)),
+    );
+    boxes = full ? rowOf(full).map((t) => t.bbox!) : [];
+  }
   if (boxes.length === 0) return null;
   return {
     x0: Math.min(...boxes.map((b) => b.x0)),
@@ -128,13 +160,39 @@ export function groundRow(row: ExtractedRow, evidence: Evidence): Grounding {
   if (!parsed) return { tokens: [], checks };
 
   const onPage = evidence.tokens.filter((t) => t.page === row.page);
-  const candidates = onPage.filter((t) => numbersIn(t.text).includes(parsed.canonical));
+  // OCR digits carry no sign, so "-0.01" is looked up as "0.01".
+  const digits = parsed.canonical.replace(/^[+-]/, "");
+  // OCR may glue the value to a "10^9" unit: "303 10^9/L" → "30310". For a whole number those are
+  // still exactly the printed digits, followed by the unit's digits.
+  const exp = /^10\^(\d+)/.exec(normalizeUnit(row.unit) ?? "")?.[1];
+  const unitTails = exp ? [`10${exp}`, "10"] : [];
+  const tokenDigits = (t: TextToken) => t.text.replace(/\D/g, "");
+  const gluedToUnit = (t: TextToken, num: string) => unitTails.some((tail) => tokenDigits(t) === num + tail);
+  const candidates = onPage.filter(
+    (t) => numbersIn(t.text).includes(digits) || (!/[.,]/.test(digits) && gluedToUnit(t, digits)),
+  );
   const words = nameWords(row.analyte);
   const nameTokens = onPage.filter((t) => tokenMatchesName(t, words));
-  const inRow = candidates.filter((c) => nameTokens.some((n) => sameRow(n, c)));
+  const inNamedRow = candidates.filter((c) => nameTokens.some((n) => sameRow(n, c)));
+  // The same number in the "B_Neutrofily" row does not ground "B_Neutrofily #", and the other way round.
+  const inRow = inNamedRow.filter((c) => markFits(row.analyte, onPage.filter((t) => sameRow(t, c))));
 
   if (inRow.length > 0) {
-    const best = inRow.reduce((a, b) => (b.confidence > a.confidence ? b : a));
+    // The same number often stands in neighbouring rows ("0,29" for lymphocytes and for monocytes).
+    // Take the row that carries most words of the name, then the one closest to the name, then OCR confidence.
+    const centre = (t: TextToken) => (t.bbox ? (t.bbox.y0 + t.bbox.y1) / 2 : t.line);
+    const fit = (c: TextToken) => {
+      const names = nameTokens.filter((n) => sameRow(n, c));
+      const wordsHit = new Set(words.filter((w) => names.some((n) => tokenMatchesName(n, [w])))).size;
+      const dist = Math.min(...names.map((n) => Math.abs(centre(n) - centre(c))));
+      return { wordsHit, dist };
+    };
+    const best = inRow.reduce((a, b) => {
+      const fa = fit(a), fb = fit(b);
+      if (fb.wordsHit !== fa.wordsHit) return fb.wordsHit > fa.wordsHit ? b : a;
+      if (Math.abs(fb.dist - fa.dist) > 1) return fb.dist < fa.dist ? b : a;
+      return b.confidence > a.confidence ? b : a;
+    });
     checks.push({ id: "grounded", level: "ok", message: `Число найдено в ${src} в той же строке, что и название` });
     if (best.confidence < LOW_OCR_CONFIDENCE) {
       checks.push({ id: "low-ocr-conf", level: "warn", message: `OCR не уверен в этом числе (${Math.round(best.confidence)}%)` });
@@ -142,11 +200,30 @@ export function groundRow(row: ExtractedRow, evidence: Evidence): Grounding {
     const refNums = row.ref_text ? numbersIn(row.ref_text) : [];
     const rowTokens = onPage.filter((t) => sameRow(t, best));
     const rowNums = new Set(rowTokens.flatMap((t) => numbersIn(t.text)));
-    const missingRef = refNums.filter((n) => !rowNums.has(n));
+    // A lost decimal point in the range ("3.5" read as "35") still counts as the same printed number.
+    const rowBare = new Set([...rowNums].map((n) => n.replace(/[.,]/g, "")));
+    const missingRef = refNums.filter((n) => !rowNums.has(n) && !rowBare.has(n.replace(/[.,]/g, "")));
     if (missingRef.length > 0) {
       checks.push({ id: "ref-not-grounded", level: "warn", message: `Числа нормы не найдены в этой строке: ${missingRef.join(", ")}` });
     }
     return { tokens: [best], checks };
+  }
+  // Scans often lose the tiny decimal comma: "5,2" is read as "52". The same digits in the same row
+  // support the reading, but where the comma goes is then the model's word only — a person must check.
+  const bare = digits.replace(/[.,]/g, "");
+  if (candidates.length === 0 && /[.,]/.test(digits)) {
+    const sameDigits = onPage.filter(
+      (t) => numbersIn(t.text).some((n) => n.replace(/[.,]/g, "") === bare) || gluedToUnit(t, bare),
+    );
+    const inRowDigits = sameDigits.filter((c) => nameTokens.some((n) => sameRow(n, c)));
+    if (inRowDigits.length > 0) {
+      checks.push({
+        id: "grounded-digits",
+        level: "warn",
+        message: `${src} видит в этой строке те же цифры «${inRowDigits[0].text}», но без запятой — проверьте, где стоит запятая`,
+      });
+      return { tokens: inRowDigits.slice(0, 1), checks };
+    }
   }
   if (candidates.length > 0) {
     checks.push({
@@ -168,19 +245,22 @@ export function groundRow(row: ExtractedRow, evidence: Evidence): Grounding {
 
 export function sanityChecks(row: ExtractedRow): { checks: Check[]; analyteId: string | null } {
   const checks: Check[] = [];
-  const info = findAnalyte(row.analyte);
+  const info = findAnalyte(row.analyte, row.unit);
   const parsed = parseLabNumber(row.value_text);
   const range = parseRange(row.ref_text);
   const unit = normalizeUnit(row.unit);
 
   if (!info) {
-    checks.push({ id: "unknown-analyte", level: "warn", message: "Показатель не из справочника — диапазоны не проверены" });
+    // Not a problem in itself (many tests are rare): grounding and agreement still apply.
+    checks.push({ id: "unknown-analyte", level: "ok", message: "Показатель не из справочника — правдоподобие значения не проверялось" });
   } else if (parsed) {
     const plausible = unit ? info.units[unit] : undefined;
     if (unit && !plausible) {
       checks.push({ id: "unexpected-unit", level: "warn", message: `Необычные единицы «${row.unit}» для этого показателя` });
     }
-    if (plausible && (parsed.value < plausible[0] || parsed.value > plausible[1])) {
+    // A value inside the range printed next to it is on the form's own scale (e.g. RDW "0,132 %" with norm 0,1–0,152).
+    const insidePrinted = range && (range.low === null || parsed.value >= range.low) && (range.high === null || parsed.value <= range.high);
+    if (plausible && !insidePrinted && (parsed.value < plausible[0] || parsed.value > plausible[1])) {
       checks.push({
         id: "implausible",
         level: "error",
@@ -189,8 +269,9 @@ export function sanityChecks(row: ExtractedRow): { checks: Check[]; analyteId: s
     }
   }
 
-  if (range && range.low !== null && range.high !== null && range.low >= range.high) {
-    checks.push({ id: "bad-range", level: "error", message: `Норма прочитана некорректно: нижняя граница ≥ верхней (${row.ref_text})` });
+  // "0 - 0" is a real norm (casts in urine: none expected); only low > high is a misread.
+  if (range && range.low !== null && range.high !== null && range.low > range.high) {
+    checks.push({ id: "bad-range", level: "error", message: `Норма прочитана некорректно: нижняя граница больше верхней (${row.ref_text})` });
   }
 
   if (parsed && range && parsed.comparator === null) {
@@ -238,12 +319,41 @@ export function documentChecks(rows: VerifiedRow[]): Check[] {
 // ---------- same person across documents ----------
 
 function normName(s: string): string[] {
-  return s
-    .toLowerCase()
+  return fold(s)
     .replace(/ё/g, "е")
     .split(/[^\p{L}]+/u)
     .filter((w) => w.length > 1)
     .sort();
+}
+
+const CYR: Record<string, string> = {
+  а: "a", б: "b", в: "v", г: "g", ґ: "g", д: "d", е: "e", є: "e", ж: "z", з: "z", и: "i", і: "i", ї: "i", й: "j", к: "k", л: "l",
+  м: "m", н: "n", о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f", х: "h", ц: "c", ч: "c", ш: "s", щ: "s", ь: "", ъ: "",
+  ю: "u", я: "a", ы: "i", э: "e",
+};
+
+/** Consonant skeleton across transliterations: "kovaliova", "kovaljova", "ковалева" → "kvlv"; "halyna", "galina" → "gln". */
+export function nameSkeleton(w: string): string {
+  return fold(w)
+    .replace(/./g, (ch) => CYR[ch] ?? ch)
+    .replace(/h/g, "g") // Ukrainian Г is written h, Russian Г is g
+    .replace(/[aeiouyj]/g, "")
+    .replace(/(.)\1+/g, "$1");
+}
+
+function sameWord(a: string, b: string): boolean {
+  if (a === b) return true;
+  if ((a.length <= 2 && b.startsWith(a[0])) || (b.length <= 2 && a.startsWith(b[0]))) return true; // initials
+  const sa = nameSkeleton(a);
+  return sa.length >= 2 && sa === nameSkeleton(b);
+}
+
+/** "7.4.1981" and "07.04.1981" are the same date. */
+function normBirth(s: string | null | undefined): string | null {
+  const m = s && /(\d{1,2})\D+(\d{1,2})\D+(\d{4})/.exec(s);
+  if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  const iso = s && /(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  return iso ? iso[0] : null;
 }
 
 /**
@@ -257,7 +367,7 @@ export function checkSamePatient(docs: { file: string; patient_name: string | nu
     const a = normName(named[0].patient_name!);
     const b = normName(named[i].patient_name!);
     const [short, long] = a.length <= b.length ? [a, b] : [b, a];
-    const match = short.every((w) => long.some((l) => l === w || (w.length <= 2 && l.startsWith(w[0])) || (l.length <= 2 && w.startsWith(l[0]))));
+    const match = short.every((w) => long.some((l) => sameWord(w, l)));
     if (!match) {
       checks.push({
         id: "patient-mismatch",
@@ -265,8 +375,8 @@ export function checkSamePatient(docs: { file: string; patient_name: string | nu
         message: `Разные пациенты: «${named[0].patient_name}» (${named[0].file}) и «${named[i].patient_name}» (${named[i].file})`,
       });
     }
-    const da = named[0].birth_date?.replace(/\D/g, "");
-    const db = named[i].birth_date?.replace(/\D/g, "");
+    const da = normBirth(named[0].birth_date);
+    const db = normBirth(named[i].birth_date);
     if (da && db && da !== db) {
       checks.push({ id: "birthdate-mismatch", level: "error", message: `Разные даты рождения: ${named[0].birth_date} и ${named[i].birth_date}` });
     }

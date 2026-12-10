@@ -12,7 +12,12 @@
     "read": "tsx src/cli.ts",
     "eval": "tsx eval/run.ts",
     "db": "tsx src/db-cli.ts",
-    "demo": "tsx scripts/demo.ts"
+    "demo": "tsx scripts/demo.ts",
+    "app": "tsx src/app.ts",
+    "rework": "tsx src/rework.ts",
+    "password": "tsx src/set-password.ts",
+    "site": "tsx src/site-cli.ts",
+    "site-password": "tsx src/site-cli.ts password"
   },
   "keywords": [],
   "author": "",
@@ -20,6 +25,7 @@
   "type": "module",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
+    "@napi-rs/canvas": "^1.2.1",
     "sharp": "^0.35.6",
     "tesseract.js": "^7.0.0",
     "unpdf": "^2.2.3",

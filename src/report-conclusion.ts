@@ -102,7 +102,10 @@ document.getElementById("save").onclick = () => {
     const edited = document.querySelector('.edit[data-i="' + i + '"]').innerText.trim();
     out.push({ ...items[i], quote: edited, edited_by_user: edited !== items[i].quote, confirmed_by_user: true });
   });
-  const blob = new Blob([JSON.stringify({ ...meta, confirmed_at: new Date().toISOString(), items: out }, null, 2)], { type: "application/json" });
+  const payload = { ...meta, confirmed_at: new Date().toISOString(), items: out };
+  // Inside the health-kite app the page saves straight into the database; opened as a plain file it downloads JSON.
+  if (window.HEALTH_KITE_SAVE) { window.HEALTH_KITE_SAVE(payload); return; }
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "confirmed.json"; a.click();
 };
 </script></body></html>`;

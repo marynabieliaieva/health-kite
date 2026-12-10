@@ -5,6 +5,9 @@ import type { Store } from "./store.js";
 import type { VerifiedReview } from "./review.js";
 import type { ResearchResult } from "./research.js";
 import { beforeAfter, buildCourses, type BeforeAfter, type MedCourse } from "./medications.js";
+import { categorize } from "./categories.js";
+import { ANALYTES, normalizeUnit } from "./analytes.js";
+import { computeIndices, doctorDiagnoses, summarizePanels, type PanelSummary } from "./panels.js";
 
 export interface DashPoint {
   date: string;
@@ -17,6 +20,19 @@ export interface DashPoint {
   out: "high" | "low" | null;
   doc: number;
   lab: string | null;
+  /** The value as printed, when it was shown in another form ("0,132" printed as a fraction with "%"). */
+  printed?: string;
+}
+
+const fmtNum = (v: number) => String(Math.round(v * 1000) / 1000).replace(".", ",");
+
+/**
+ * Some labs print a percentage as a fraction but label it "%": RDW "0,132 %" with norm "0,1 - 0,152".
+ * When the value AND the printed norm are both ≤ 1 under "%", it is a fraction: shown ×100 (13,2 %),
+ * with the printed form kept next to it — never changed silently.
+ */
+export function fractionAsPercent(unit: string | null, value: number | null, lo: number | null, hi: number | null): boolean {
+  return unit === "%" && value !== null && value > 0 && value <= 1 && hi !== null && hi <= 1 && (lo === null || lo < hi);
 }
 
 export interface DashSeries {
@@ -25,6 +41,10 @@ export interface DashSeries {
   name: string;
   unit: string | null;
   points: DashPoint[];
+  /** An index computed by the program from other values (not printed by a lab). */
+  computed?: boolean;
+  /** Group of a computed index. */
+  panel?: string;
 }
 
 export interface DashItem {
@@ -40,13 +60,24 @@ export interface DashItem {
 }
 
 export interface DashboardData {
-  patient: { id: number; name: string; birth_date: string | null };
+  /** No name and no birth date: only what is needed to read the numbers. */
+  patient: { id: number; age: number | null; sex: "female" | "male" | null; insurance_last4: string | null };
   generated_at: string;
   documents: number;
+  /** Documents imported from automatic checks only, without a person's confirmation. */
+  unconfirmed_documents: number;
   series: DashSeries[];
   items: DashItem[];
   /** Drugs from conclusions, one course per drug, with prescription dates and doses. */
   courses: MedCourse[];
+  /** Indices computed from values measured on the same date (lipid ratios, NLR). */
+  computed: DashSeries[];
+  /** Related analytes grouped, each with a plain summary of what is out of range. */
+  panels: PanelSummary[];
+  /** Usual lab-report sections for the table of all results. */
+  categories: { id: string; title: string; keys: string[] }[];
+  /** Diagnoses and conclusions from doctors, newest first. */
+  diagnoses: { date: string; text: string; who: string | null; icd10: string | null }[];
   /** Every drug × analyte pair: last value before the first prescription and values after it. */
   links: BeforeAfter[];
   /** Latest saved review; `stale` = the data changed after it was written. */
@@ -63,17 +94,78 @@ function outOfRange(v: number | null, cmp: string | null, lo: number | null, hi:
   return null;
 }
 
+/** Full years on `today` (ISO) from a birth date as printed: "7.4.1981", "07.04.1981" or "1981-04-07". */
+export function ageOn(birth: string | null, today: string): number | null {
+  if (!birth) return null;
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(birth);
+  const d = m ? null : /(\d{1,2})[./](\d{1,2})[./](\d{4})/.exec(birth);
+  const [y, mo, da] = m ? [+m[1], +m[2], +m[3]] : d ? [+d[3], +d[2], +d[1]] : [NaN, NaN, NaN];
+  if (!y) return null;
+  const [ty, tm, td] = today.split("-").map(Number);
+  return ty - y - (tm < mo || (tm === mo && td < da) ? 1 : 0);
+}
+
+/** "44 года" / "41 год" / "68 лет". */
+export function yearsWord(n: number): string {
+  return `${n} ${n % 10 === 1 && n % 100 !== 11 ? "год" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "года" : "лет"}`;
+}
+
+/**
+ * "Пациентка № 1111, 44 года" — the overview never shows the name. The number is the last 4 digits
+ * of the insurance number: the patient's number in this app.
+ */
+export function patientLabel(p: DashboardData["patient"]): string {
+  const who = p.sex === "female" ? "Пациентка" : p.sex === "male" ? "Пациент" : "Пациент(ка)";
+  return `${who}${p.insurance_last4 ? ` № ${p.insurance_last4}` : ""}${p.age === null ? "" : `, ${yearsWord(p.age)}`}`;
+}
+
 export function buildDashboardData(store: Store, patientId: number): DashboardData {
   const p = store.getPatient(patientId);
   if (!p) throw new Error(`Пациента с id ${patientId} нет в базе`);
   const groups = new Map<string, DashSeries>();
-  for (const v of store.allLabValues(patientId)) {
+  const values = store.allLabValues(patientId);
+  // Unit as normalized today (older rows were stored before e.g. "mmol/m" → "mmol/mol").
+  const unitOf = (v: (typeof values)[number]) => normalizeUnit(v.unit) ?? v.unit_norm ?? "";
+  // Unknown analytes: "S_Sodik" and "S_Sodík" are the same printed name.
+  const nameKey = (v: (typeof values)[number]) => v.analyte_id ?? v.analyte.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+  const unitsSeen = new Map<string, Set<string>>();
+  for (const v of values) {
+    const u = unitOf(v);
+    if (u && v.analyte_id) (unitsSeen.get(v.analyte_id) ?? unitsSeen.set(v.analyte_id, new Set()).get(v.analyte_id)!).add(u);
+  }
+  /**
+   * A value printed without a unit (in the text of a discharge report) joins its analyte's series only when
+   * exactly one of that analyte's units makes the number physically possible: WBC "7,6" → 10^9/l,
+   * neutrophils "4,40" → 10^9/l (not the fraction "1"). Otherwise it stays a series of its own.
+   */
+  const unitForUnitless = (v: (typeof values)[number]): string => {
+    const info = v.analyte_id ? ANALYTES.find((a) => a.id === v.analyte_id) : undefined;
+    if (!info || v.value === null) return "";
+    const fits = [...(unitsSeen.get(info.id) ?? [])].filter((u) => {
+      const r = info.units[u];
+      return r && v.value! >= r[0] && v.value! <= r[1];
+    });
+    return fits.length === 1 ? fits[0] : "";
+  };
+  for (const v of values) {
     // Different units are different series: values are never converted silently.
-    const key = `${v.analyte_id ?? v.analyte.toLowerCase()}|${v.unit_norm ?? ""}`;
+    const unit = unitOf(v) || unitForUnitless(v);
+    const key = `${nameKey(v)}|${unit}`;
     let g = groups.get(key);
     if (!g) groups.set(key, (g = { key, analyte_id: v.analyte_id, name: v.analyte, unit: v.unit, points: [] }));
-    g.name = v.analyte; // latest printed name
+    if (v.unit || !g.unit) g.name = v.analyte; // latest printed name; a lab-sheet name wins over a text-only one
     g.unit = v.unit ?? g.unit;
+    if (fractionAsPercent(v.unit_norm, v.value, v.ref_low, v.ref_high)) {
+      const x = (n: number | null) => (n === null ? null : Math.round(n * 100000) / 1000);
+      const lo = x(v.ref_low), hi = x(v.ref_high), value = x(v.value)!;
+      g.points.push({
+        date: v.doc_date, value, text: fmtNum(value), cmp: v.comparator, lo, hi,
+        ref: `${lo !== null ? fmtNum(lo) : ""} - ${hi !== null ? fmtNum(hi) : ""}`,
+        out: outOfRange(value, v.comparator, lo, hi), doc: v.document_id, lab: v.institution,
+        printed: `в бланке ${v.value_text}${v.ref_text ? ` (норма ${v.ref_text})` : ""} — доля, пересчитано в %`,
+      });
+      continue;
+    }
     g.points.push({
       date: v.doc_date,
       value: v.value,
@@ -100,14 +192,20 @@ export function buildDashboardData(store: Store, patientId: number): DashboardDa
   }));
   const series = [...groups.values()];
   const courses = buildCourses(items);
+  const computed = computeIndices(series);
   return {
-    patient: { id: p.id, name: p.full_name, birth_date: p.birth_date },
+    patient: { id: p.id, age: ageOn(p.birth_date, new Date().toISOString().slice(0, 10)), ...store.getProfile(p.id) },
     generated_at: new Date().toISOString(),
     documents: store.listDocuments(patientId).length,
+    unconfirmed_documents: store.listDocuments(patientId).filter((d) => !d.confirmed_at).length,
     series,
     items,
     courses,
     links: beforeAfter(courses, series),
+    computed,
+    panels: summarizePanels(series, computed),
+    categories: categorize(series),
+    diagnoses: doctorDiagnoses(items),
   };
 }
 
@@ -116,7 +214,7 @@ const esc = (s: unknown) =>
 
 export function renderDashboard(data: DashboardData): string {
   // "<" is escaped so "</script>" inside a quote cannot end the data block; U+2028/2029 break old JS parsers.
-  const json = JSON.stringify(data)
+  const json = JSON.stringify({ ...data, patient_label: patientLabel(data.patient) })
     .replace(/</g, "\\u003c")
     .split(String.fromCharCode(0x2028)).join(" ")
     .split(String.fromCharCode(0x2029)).join(" ");
@@ -126,27 +224,27 @@ export function renderDashboard(data: DashboardData): string {
   // Dark theme by default; the reader's own choice (the "Тема" button) is remembered.
   try { var t = localStorage.getItem("health-kite-theme"); if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t); } catch (e) {}
 </script>
-<title>health-kite — ${esc(data.patient.name)}</title>
+<title>health-kite — сводка анализов</title>
 <style>
 .viz-root {
   color-scheme: light;
   --page: #f9f9f9; --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666;
   --grid: #e7e7e7; --axis: #c2c2c2; --band: #efefef; --border: rgba(11,11,11,0.10);
-  --series-1: #257de0; --critical: #dc3c3d; --warning: #fbb315; --serious: #f18a59; --good-text: #006c10; --med: #00b894;
+  --series-1: #257de0; --c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--c6:#008a17;--c7:#6a4ce2;--c8:#ec4647; --critical: #dc3c3d; --warning: #fbb315; --serious: #f18a59; --good-text: #006c10; --med: #00b894;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
     color-scheme: dark;
     --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
     --grid: #303030; --axis: #474747; --band: #262626; --border: rgba(255,255,255,0.10);
-    --series-1: #338ced; --good-text: #53c556; --med: #00a888;
+    --series-1: #338ced; --good-text: #53c556; --med: #00a888; --c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23;--c7:#9887ef;--c8:#eb6263;
   }
 }
 :root[data-theme="dark"] .viz-root {
   color-scheme: dark;
   --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
   --grid: #303030; --axis: #474747; --band: #262626; --border: rgba(255,255,255,0.10);
-  --series-1: #338ced; --good-text: #53c556; --med: #00a888;
+  --series-1: #338ced; --good-text: #53c556; --med: #00a888; --c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23;--c7:#9887ef;--c8:#eb6263;
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
@@ -202,7 +300,55 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
 .study .topic { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--band); }
 .study .t { font-weight: 600; margin: 4px 0 2px; } .study .src { font-size: 12px; color: var(--text-secondary); }
 .study p { margin: 4px 0; } .study a { color: var(--series-1); word-break: break-all; font-size: 13px; }
+.health { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
+.hcard { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.hcard h3 { margin: 0 0 6px; font-size: 15px; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.hcard ul { margin: 0; padding-left: 18px; } .hcard li { margin: 2px 0; font-size: 13px; }
+.st { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.st.attention { background: var(--warning); color: #0b0b0b; } .st.ok { background: var(--band); color: var(--good-text); } .st.nodata { background: var(--band); color: var(--text-secondary); }
+.panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+.panel > h3 { margin: 0; font-size: 16px; } .panel .about { color: var(--text-secondary); font-size: 13px; margin: 4px 0 10px; }
+.panel .grid { margin-top: 8px; } .panel table { margin-top: 8px; }
+.calc { font-size: 11px; color: var(--text-secondary); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; margin-left: 6px; }
 .stale { background: var(--band); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.cats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.cats a { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-1); color: var(--text-primary); text-decoration: none; font-size: 14px; }
+.cats a .n { color: var(--text-secondary); font-size: 12px; } .cats a .hi { color: var(--critical); font-size: 12px; font-weight: 700; } .cats a .lo { color: var(--series-1); font-size: 12px; font-weight: 700; }
+details.cat { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px; scroll-margin-top: 12px; }
+details.cat > summary { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 10px 16px; font-size: 16px; font-weight: 600; color: var(--text-primary); cursor: pointer; }
+details.cat > summary .meta { font-size: 13px; font-weight: 400; color: var(--text-secondary); }
+.ltwrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border-top: 1px solid var(--grid); }
+table.lt { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; margin: 0; font-size: 14px; }
+table.lt th, table.lt td { padding: 9px 12px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
+table.lt thead th { font-size: 12px; font-weight: 600; color: var(--text-secondary); text-align: right; background: var(--surface-1); }
+table.lt td.v { text-align: right; }
+table.lt .nm { position: sticky; left: 0; z-index: 1; background: var(--surface-1); text-align: left; white-space: normal; min-width: 190px; max-width: 260px; box-shadow: 1px 0 0 var(--grid); }
+table.lt thead .nm { z-index: 2; }
+table.lt .nm .u { display: block; font-size: 12px; color: var(--text-secondary); }
+table.lt td.ref { color: var(--text-secondary); font-size: 13px; text-align: left; }
+table.lt td.v.out { font-weight: 700; }
+table.lt td.v.out .f { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--critical); color: #fff; font-size: 11px; font-weight: 700; }
+table.lt td.v.out .f.lo { background: var(--series-1); }
+table.lt td.empty { color: var(--axis); text-align: center; }
+table.lt tbody tr:hover td { background: var(--band); }
+@media (max-width: 1100px) { table.lt { font-size: 15px; } table.lt th, table.lt td { padding: 10px 12px; } table.lt .nm { min-width: 160px; max-width: 200px; } }
+.hcard.open { cursor: pointer; transition: border-color .15s; } .hcard.open:hover, .hcard.open:focus-visible { border-color: var(--series-1); outline: none; }
+.hcard .more { color: var(--series-1); font-size: 12px; margin-top: 6px; }
+.gbtn { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--series-1); cursor: pointer; margin-left: 8px; }
+dialog.group { width: min(1200px, 96vw); max-height: 94vh; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); color: var(--text-primary); padding: 16px 20px; }
+dialog.group::backdrop { background: rgba(0,0,0,.6); }
+dialog.group .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+dialog.group h3 { margin: 0; font-size: 18px; }
+dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: none; border: 0; color: var(--text-secondary); cursor: pointer; }
+.gbody { display: flex; gap: 16px; align-items: flex-start; margin-top: 10px; }
+.gbody .chart { flex: 1; min-width: 0; }
+.legend { width: 270px; flex: none; display: flex; flex-direction: column; gap: 2px; max-height: 66vh; overflow-y: auto; font-size: 13px; }
+.legend .lbtns { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; } .legend .lbtns .gbtn { margin: 0; }
+.legend .litem { font: inherit; text-align: left; display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: var(--text-secondary); cursor: pointer; }
+.legend .litem.on { color: var(--text-primary); } .legend .litem:hover, .legend .litem:focus-visible { background: var(--band); outline: none; }
+.legend .lsw { flex: none; } .legend .lflag { margin-left: auto; font-size: 11px; color: var(--text-secondary); }
+@media (max-width: 760px) { .gbody { flex-direction: column; } .legend { width: 100%; max-height: 30vh; } }
+.tip .row { display: flex; gap: 6px; align-items: baseline; } .tip .sw { display: inline-block; width: 12px; height: 3px; border-radius: 2px; }
 </style></head>
 <body><div class="viz-root">
 <h1 id="title"></h1>
@@ -217,19 +363,38 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
   </select>
   <button id="theme" type="button">Тема</button>
 </div>
+<div class="stale" id="unconfirmed" hidden></div>
 <div class="tiles" id="tiles"></div>
+<h2>Состояние здоровья: что не так</h2>
+<div class="note" style="margin:-4px 0 10px">Сводка цифр из подтверждённых анализов по группам связанных показателей и диагнозы из выписок. Это не диагноз: что это значит, объяснит врач (или обзор Claude ниже).</div>
+<div class="health" id="health"></div>
 <h2>Сейчас вне нормы</h2>
 <div class="alerts" id="alerts"></div>
+<h2 id="lab-table">Все анализы по категориям</h2>
+<div class="note" style="margin:-4px 0 10px">Каждая строка — показатель, столбцы — даты по возрастанию (свежие справа; таблицу можно листать вбок). ▲▼ — вне нормы бланка; нажмите на категорию, чтобы раскрыть или свернуть.</div>
+<div class="cats" id="catnav"></div>
+<div id="labtable"></div>
 <h2>Обзор: что видно по всем данным</h2>
 <div class="review" id="review"></div>
 <h2>Препараты и показатели</h2>
 <div class="review meds" id="meds"></div>
-<h2>Показатели во времени</h2>
+<h2>Группы связанных показателей</h2>
+<div id="panels"></div>
+<h2>Остальные показатели</h2>
+<div class="note" style="margin:-4px 0 10px">График — только у показателей, измеренных хотя бы дважды. Измеренные один раз — в таблице ниже; со вторым измерением показатель появится здесь.</div>
 <div class="grid" id="charts"></div>
+<h2 id="single-title">Измерены один раз</h2>
+<div class="review" id="single"></div>
 <h2>Заключения и исследования</h2>
 <div class="timeline" id="timeline"></div>
 <h2>Свежие исследования по проблемам пациента</h2>
 <div class="review" id="research"></div>
+<dialog class="group" id="groupDlg" aria-labelledby="groupTitle">
+  <div class="top"><h3 id="groupTitle"></h3><button class="x" type="button" id="groupClose" aria-label="Закрыть">✕</button></div>
+  <div class="note" id="groupAbout"></div>
+  <div class="gbody"><div class="legend" id="groupLegend"></div><div class="chart" id="groupChart"></div></div>
+  <div class="note" id="groupNote"></div>
+</dialog>
 <div class="foot">Построено по подтверждённым данным health-kite. Нормы — те, что напечатаны в бланках лабораторий. Это обзор для разговора с врачом, а не диагноз.</div>
 </div>
 <script id="data" type="application/json">${json}</script>
@@ -293,23 +458,38 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
     var series = DATA.series.map(function (s) {
       return { key: s.key, analyte_id: s.analyte_id, name: s.name, unit: s.unit, points: s.points.filter(function (p) { return inRange(p.date); }) };
     }).filter(function (s) { return s.points.length > 0; });
+    var computed = DATA.computed.map(function (s) {
+      return { key: s.key, analyte_id: s.analyte_id, name: s.name, unit: s.unit, computed: true, points: s.points.filter(function (p) { return inRange(p.date); }) };
+    }).filter(function (s) { return s.points.length > 0; });
+    var inPanel = {};
+    DATA.panels.forEach(function (p) { p.keys.forEach(function (k) { inPanel[k] = p.id; }); });
     var items = DATA.items.filter(function (i) { return inRange(i.date); });
 
-    document.getElementById("title").textContent = DATA.patient.name;
+    document.getElementById("title").textContent = DATA.patient_label;
     document.getElementById("subtitle").textContent =
-      (DATA.patient.birth_date ? "Дата рождения: " + DATA.patient.birth_date + " · " : "") +
-      "сводка построена " + fmtDate(DATA.generated_at.slice(0, 10));
+      "Данные обезличены: без имени и даты рождения · сводка построена " + fmtDate(DATA.generated_at.slice(0, 10));
 
     var dates = series.flatMap(function (s) { return s.points.map(function (p) { return p.date; }); })
       .concat(items.map(function (i) { return i.date; })).sort();
-    var latestOut = series.filter(function (s) { return s.points[s.points.length - 1].out; });
+    // "Now" = the last measurement was out of range AND it was taken within the last 12 months:
+    // an old result that was never repeated is not "now".
+    var yearAgo = new Date(DATA.generated_at);
+    yearAgo.setUTCFullYear(yearAgo.getUTCFullYear() - 1);
+    var yearAgoIso = yearAgo.toISOString().slice(0, 10);
+    var latestOut = series.filter(function (s) { var p = s.points[s.points.length - 1]; return p.out && p.date >= yearAgoIso; });
+
+    var unc = document.getElementById("unconfirmed");
+    if (DATA.unconfirmed_documents) {
+      unc.hidden = false;
+      unc.textContent = "Предпросмотр: " + DATA.unconfirmed_documents + " из " + DATA.documents + " документов добавлены только по автоматическим проверкам, без вашей проверки в отчёте. В них вошли лишь значения, прошедшие все проверки; остальные ждут ручной сверки.";
+    }
 
     // tiles
     var tiles = document.getElementById("tiles");
     tiles.replaceChildren();
     [["Документов в базе", String(DATA.documents)],
      ["Показателей", String(series.length)],
-     ["Сейчас вне нормы", String(latestOut.length)],
+     ["Вне нормы за последний год", String(latestOut.length)],
      ["Период данных", dates.length ? fmtDate(dates[0]) + " — " + fmtDate(dates[dates.length - 1]) : "—"]]
       .forEach(function (x) {
         var d = el("div", { class: "tile" });
@@ -321,7 +501,8 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
     // alerts
     var alerts = document.getElementById("alerts");
     alerts.replaceChildren();
-    if (!latestOut.length) alerts.appendChild(el("div", { class: "muted" }, "По последним измерениям все показатели в пределах норм, напечатанных в бланках."));
+    alerts.appendChild(el("div", { class: "note", style: "margin:0 0 6px" }, "Только анализы за последний год (с " + fmtDate(yearAgoIso) + "): последнее измерение показателя вне нормы бланка."));
+    if (!latestOut.length) alerts.appendChild(el("div", { class: "muted" }, "За последний год все последние измерения в пределах норм, напечатанных в бланках."));
     else {
       var ul = el("ul");
       latestOut.forEach(function (s) {
@@ -339,13 +520,26 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
     // charts: out of range first, then by number of measurements
     var charts = document.getElementById("charts");
     charts.replaceChildren();
-    var xMin = dates.length ? t(dates[0]) : 0, xMax = dates.length ? t(dates[dates.length - 1]) : 0;
+    // Chart time axis spans the lab values only (a 2015 check-up must not squeeze 2021–2026 charts).
+    var labDates = series.flatMap(function (s) { return s.points.map(function (p) { return p.date; }); }).sort();
+    var xMin = labDates.length ? t(labDates[0]) : 0, xMax = labDates.length ? t(labDates[labDates.length - 1]) : 0;
     if (xMax - xMin < 864e5 * 60) { xMin -= 864e5 * 30; xMax += 864e5 * 30; }
-    series.slice().sort(function (a, b) {
+    // A chart needs a trend: two or more numeric measurements. One measurement goes to the table.
+    var numericCount = function (s) { return s.points.filter(function (p) { return p.value !== null; }).length; };
+    var byOutThenName = function (a, b) {
       var ao = a.points[a.points.length - 1].out ? 1 : 0, bo = b.points[b.points.length - 1].out ? 1 : 0;
       return bo - ao || b.points.length - a.points.length || a.name.localeCompare(b.name);
-    }).forEach(function (s) { charts.appendChild(card(s, xMin, xMax)); });
-    if (!series.length) charts.appendChild(el("div", { class: "empty" }, "Нет анализов за выбранный период."));
+    };
+    CURRENT = series.concat(computed);
+    healthSection();
+    panelsSection(series.concat(computed), xMin, xMax, numericCount);
+    var rest = series.filter(function (s) { return !inPanel[s.key]; });
+    var multi = rest.filter(function (s) { return numericCount(s) >= 2; }).sort(byOutThenName);
+    var single = rest.filter(function (s) { return numericCount(s) < 2; }).sort(byOutThenName);
+    multi.forEach(function (s) { charts.appendChild(card(s, xMin, xMax)); });
+    if (!multi.length) charts.appendChild(el("div", { class: "empty" }, series.length ? "Пока нет показателей, измеренных дважды." : "Нет анализов за выбранный период."));
+    singleTable(single);
+    labTableSection(series);
 
     timeline(items);
     reviewSection();
@@ -456,6 +650,11 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
     }
     selC.addEventListener("change", function () { fillSeries(); showChosen(); });
     selS.addEventListener("change", showChosen);
+    // Open on a drug that has a related analyte in the data (e.g. levothyroxine → TSH), if there is one.
+    var related = DATA.courses.filter(function (c) {
+      return DATA.series.some(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; });
+    })[0];
+    if (related) selC.value = related.id;
     fillSeries();
     showChosen();
 
@@ -535,7 +734,9 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
   // ---------- one analyte = one small chart (single series: no legend; the title names it) ----------
   function card(s, xMin, xMax) {
     var c = el("div", { class: "card" });
-    c.appendChild(el("h3", null, s.name + (s.unit ? ", " + s.unit : "")));
+    var h3 = el("h3", null, s.name + (s.unit ? ", " + s.unit : ""));
+    if (s.computed) h3.appendChild(el("span", { class: "calc" }, "посчитано программой"));
+    c.appendChild(h3);
     var last = s.points[s.points.length - 1];
     c.appendChild(el("div", { class: "meta" }, "измерений: " + s.points.length + " · последнее " + fmtDate(last.date)));
     var num = s.points.filter(function (p) { return p.value !== null; });
@@ -552,6 +753,110 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
     if (Object.keys(refs).length > 1) c.appendChild(el("div", { class: "note" }, "Нормы в разных бланках различаются; закрашена норма последнего анализа."));
     c.appendChild(table(s));
     return c;
+  }
+
+  // ---------- "what is wrong": one card per group, then doctors' diagnoses ----------
+  function healthSection() {
+    var root = document.getElementById("health");
+    root.replaceChildren();
+    var ST = { attention: "есть отклонения", ok: "в норме", nodata: "нет данных" };
+    DATA.panels.filter(function (p) { return p.status !== "nodata"; })
+      .sort(function (a, b) { return (a.status === "attention" ? 0 : 1) - (b.status === "attention" ? 0 : 1); })
+      .forEach(function (p) {
+        var c = el("div", { class: "hcard open", tabindex: "0", role: "button", "aria-label": p.title + ": открыть общий график" });
+        var h = el("h3");
+        h.appendChild(el("span", null, p.title));
+        h.appendChild(el("span", { class: "st " + p.status }, ST[p.status]));
+        c.appendChild(h);
+        var ul = el("ul");
+        p.findings.forEach(function (f) {
+          var li = el("li", null, f.text);
+          if (f.level === "out") li.style.fontWeight = "600";
+          ul.appendChild(li);
+        });
+        c.appendChild(ul);
+        c.appendChild(el("div", { class: "more" }, "Общий график группы →"));
+        c.addEventListener("click", function () { openGroup(p); });
+        c.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openGroup(p); } });
+        root.appendChild(c);
+      });
+    if (DATA.diagnoses.length) {
+      var d = el("div", { class: "hcard", style: "grid-column: 1 / -1" });
+      d.appendChild(el("h3", null, "Диагнозы и заключения врачей"));
+      var ul2 = el("ul");
+      DATA.diagnoses.slice(0, 12).forEach(function (x) {
+        ul2.appendChild(el("li", null, fmtDate(x.date) + (x.who ? " · " + x.who : "") + ": «" + x.text + "»" + (x.icd10 ? " [" + x.icd10 + "]" : "")));
+      });
+      d.appendChild(ul2);
+      if (DATA.diagnoses.length > 12) {
+        var more = el("details");
+        more.appendChild(el("summary", null, "Все записи (" + DATA.diagnoses.length + ")"));
+        var ul3 = el("ul");
+        DATA.diagnoses.slice(12).forEach(function (x) {
+          ul3.appendChild(el("li", null, fmtDate(x.date) + (x.who ? " · " + x.who : "") + ": «" + x.text + "»" + (x.icd10 ? " [" + x.icd10 + "]" : "")));
+        });
+        more.appendChild(ul3);
+        d.appendChild(more);
+      }
+      root.appendChild(d);
+    }
+  }
+
+  // ---------- groups of related analytes: charts side by side, single values in a table ----------
+  function panelsSection(all, xMin, xMax, numericCount) {
+    var root = document.getElementById("panels");
+    root.replaceChildren();
+    DATA.panels.forEach(function (p) {
+      var members = p.keys.map(function (k) { return all.filter(function (s) { return s.key === k; })[0]; }).filter(Boolean);
+      if (!members.length) return;
+      var box = el("div", { class: "panel", id: "panel-" + p.id });
+      var ph = el("h3", null, p.title);
+      var gb = el("button", { class: "gbtn", type: "button" }, "Общий график");
+      gb.addEventListener("click", function () { openGroup(p); });
+      ph.appendChild(gb);
+      box.appendChild(ph);
+      box.appendChild(el("div", { class: "about" }, p.about));
+      var withTrend = members.filter(function (s) { return numericCount(s) >= 2; });
+      var once = members.filter(function (s) { return numericCount(s) < 2; });
+      if (withTrend.length) {
+        var g = el("div", { class: "grid" });
+        withTrend.forEach(function (s) { g.appendChild(card(s, xMin, xMax)); });
+        box.appendChild(g);
+      }
+      if (once.length) box.appendChild(valuesTable(once));
+      root.appendChild(box);
+    });
+  }
+
+  // Analytes measured once (or only non-numeric results): one compact table, out-of-range first.
+  function singleTable(list) {
+    var root = document.getElementById("single");
+    var title = document.getElementById("single-title");
+    root.replaceChildren();
+    title.hidden = root.hidden = list.length === 0;
+    if (!list.length) return;
+    root.appendChild(valuesTable(list));
+  }
+
+  function valuesTable(list) {
+    var tb = el("table");
+    var hr = el("tr");
+    ["Показатель", "Значение", "Норма", "", "Дата", "Документ"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
+    tb.appendChild(hr);
+    list.forEach(function (s) {
+      var p = s.points[s.points.length - 1];
+      var r = el("tr");
+      r.appendChild(el("td", null, s.name));
+      r.appendChild(el("td", null, p.text + (s.unit ? " " + s.unit : "")));
+      r.appendChild(el("td", null, p.ref || fmtRange(p.lo, p.hi)));
+      var flag = el("td");
+      if (p.out) flag.appendChild(el("span", { class: "badge" }, p.out === "high" ? "▲ выше" : "▼ ниже"));
+      r.appendChild(flag);
+      r.appendChild(el("td", null, fmtDate(p.date)));
+      r.appendChild(el("td", null, "№" + p.doc + (p.lab ? " · " + p.lab : "")));
+      tb.appendChild(r);
+    });
+    return tb;
   }
 
   function table(s) {
@@ -688,11 +993,13 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
       var p = pts[i], x = X(p.date);
       cross.setAttribute("x1", x); cross.setAttribute("x2", x); cross.setAttribute("visibility", "visible");
       tip.replaceChildren();
+      tip.appendChild(el("div", { style: "font-weight:600" }, s.name));
       var l1 = el("div"); l1.appendChild(el("span", { class: "k" + (p.out ? " out" : "") })); l1.appendChild(el("span", { class: "v" }, p.text + " " + (s.unit || "")));
       tip.appendChild(l1);
       tip.appendChild(el("div", { class: "muted" }, fmtDate(p.date) + " · норма " + fmtRange(p.lo, p.hi)));
       if (p.out) tip.appendChild(el("div", null, outLabel(p.out)));
       tip.appendChild(el("div", { class: "muted" }, "документ №" + p.doc + (p.lab ? " · " + p.lab : "")));
+      if (p.printed) tip.appendChild(el("div", { class: "muted" }, "* " + p.printed));
       tip.style.display = "block";
       var scale = box.clientWidth / W;
       var left = x * scale + 12;
@@ -716,6 +1023,327 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
       if (e.key === "ArrowLeft") { show(Math.max(0, current - 1)); e.preventDefault(); }
       if (e.key === "ArrowRight") { show(Math.min(pts.length - 1, current + 1)); e.preventDefault(); }
     });
+  }
+
+  // ---------- one big chart per group: every analyte against its own printed norm ----------
+  // Units differ (g/l, µmol/l, %), so each value is placed relative to the norm of its own blank:
+  // 0 = lower limit, 1 = upper limit. One shared axis, and the tooltip shows the real values.
+  var CURRENT = [];
+  var GROUP_MAX = 8; // validated categorical slots; more series would need invented colors
+  var CLAMP_LO = -1.5, CLAMP_HI = 2.5;
+  function normOf(p) {
+    if (p.value === null) return null;
+    if (p.lo !== null && p.hi !== null && p.hi > p.lo) return (p.value - p.lo) / (p.hi - p.lo);
+    if (p.lo === null && p.hi !== null && p.hi > 0) return p.value / p.hi;
+    if (p.hi === null && p.lo !== null && p.lo > 0) return (p.value - p.lo) / p.lo;
+    return null;
+  }
+  function flagged(s) { return s.points.some(function (q) { return q.out; }); }
+
+  function openGroup(panel) {
+    var dlg = document.getElementById("groupDlg");
+    document.getElementById("groupTitle").textContent = panel.title + " — общий график";
+    document.getElementById("groupAbout").textContent = panel.about;
+    var members = panel.keys.map(function (k) { return CURRENT.filter(function (s) { return s.key === k; })[0]; }).filter(Boolean);
+    var withNorm = members.filter(function (s) { return s.points.some(function (q) { return normOf(q) !== null; }); });
+    var noNorm = members.filter(function (s) { return withNorm.indexOf(s) < 0; });
+    // A line keeps its style while it is on (style follows the analyte, not its rank). The first 8 lines
+    // get the 8 validated colours; more lines reuse them with a dashed pattern (colour + dash).
+    var state = withNorm.map(function (s) { return { s: s, slot: -1, on: false }; });
+    function freeSlot() {
+      for (var i = 0; ; i++) if (!state.some(function (x) { return x.on && x.slot === i; })) return i;
+    }
+    function turn(x, on) { if (on && !x.on) { x.slot = freeSlot(); x.on = true; } else if (!on) { x.on = false; x.slot = -1; } }
+    var start = state.filter(function (x) { return flagged(x.s); });
+    if (start.length < 3) start = start.concat(state.filter(function (x) { return start.indexOf(x) < 0; }).slice(0, 3 - start.length));
+    start.slice(0, GROUP_MAX).forEach(function (x) { turn(x, true); });
+    var lanes = DATA.courses.filter(function (c) { return members.some(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; }); });
+
+    var legend = document.getElementById("groupLegend");
+    var chart = document.getElementById("groupChart");
+    var api = null;
+    function fillLegend() {
+      legend.replaceChildren();
+      var bar = el("div", { class: "lbtns" });
+      var all = el("button", { type: "button", class: "gbtn" }, "Показать все");
+      all.addEventListener("click", function () { state.forEach(function (x) { turn(x, true); }); fillLegend(); draw(); });
+      var none = el("button", { type: "button", class: "gbtn" }, "Скрыть все");
+      none.addEventListener("click", function () { state.forEach(function (x) { turn(x, false); }); fillLegend(); draw(); });
+      var out = el("button", { type: "button", class: "gbtn" }, "Только вне нормы");
+      out.addEventListener("click", function () { state.forEach(function (x) { turn(x, false); }); state.forEach(function (x) { if (flagged(x.s)) turn(x, true); }); fillLegend(); draw(); });
+      bar.appendChild(all); bar.appendChild(none); bar.appendChild(out);
+      legend.appendChild(bar);
+      state.forEach(function (x) {
+        var item = el("button", { type: "button", class: "litem" + (x.on ? " on" : ""), "aria-pressed": x.on ? "true" : "false" });
+        var sw = svg("svg", { width: 22, height: 8, class: "lsw" });
+        if (x.on) sw.appendChild(svg("line", { x1: 1, x2: 21, y1: 4, y2: 4, stroke: lineColor(x.slot), "stroke-width": 3, "stroke-dasharray": lineDash(x.slot), "stroke-linecap": "round" }));
+        else sw.appendChild(svg("line", { x1: 1, x2: 21, y1: 4, y2: 4, stroke: "var(--axis)", "stroke-width": 1 }));
+        item.appendChild(sw);
+        item.appendChild(el("span", null, x.s.name + (x.s.unit ? ", " + x.s.unit : "")));
+        if (flagged(x.s)) item.appendChild(el("span", { class: "lflag" }, "▲▼"));
+        item.title = x.on ? "Скрыть с графика" : "Показать на графике";
+        item.addEventListener("click", function () { turn(x, !x.on); fillLegend(); draw(); });
+        item.addEventListener("mouseenter", function () { if (api && x.on) api.highlight(x.s.key); });
+        item.addEventListener("mouseleave", function () { if (api) api.highlight(null); });
+        legend.appendChild(item);
+      });
+    }
+    var notes = ["Шкала общая для всех: серая полоса — норма бланка (низ — нижняя граница, верх — верхняя). У каждого значения своя норма из его бланка, поэтому разные единицы можно сравнивать. Наведите на линию — всплывёт, что это за анализ, и настоящие числа за эту дату. Клик по показателю в списке слева — показать или скрыть; ▲▼ — бывал вне нормы."];
+    if (noNorm.length) notes.push("Без нормы в бланке, поэтому не на общем графике: " + noNorm.map(function (s) { return s.name; }).join(", ") + " — смотрите их отдельные графики в группе.");
+    document.getElementById("groupNote").textContent = notes.join(" ");
+    fillLegend();
+    if (!dlg.open) dlg.showModal();
+    function draw() {
+      api = drawGroup(chart, state.filter(function (x) { return x.on; }).map(function (x) { return { s: x.s, color: lineColor(x.slot), dash: lineDash(x.slot) }; }), lanes);
+    }
+    draw();
+  }
+  function lineColor(slot) { return "var(--c" + ((slot % GROUP_MAX) + 1) + ")"; }
+  function lineDash(slot) { var k = Math.floor(slot / GROUP_MAX); return k === 0 ? "" : k === 1 ? "7 4" : "2 4"; }
+  document.getElementById("groupClose").addEventListener("click", function () { document.getElementById("groupDlg").close(); });
+  document.getElementById("groupDlg").addEventListener("click", function (e) { if (e.target === e.currentTarget) e.currentTarget.close(); });
+
+  function drawGroup(box, list, lanes) {
+    box.replaceChildren();
+    if (!list.length) { box.appendChild(el("div", { class: "empty" }, "Выберите показатели в списке слева или нажмите «Показать все».")); return null; }
+    var LANE = 20;
+    var W = Math.max(box.clientWidth, 320), H = Math.max(380, Math.min(560, window.innerHeight * 0.62)) + lanes.length * LANE;
+    var m = { l: 112, r: 24, t: 16 + lanes.length * LANE, b: 30 };
+    var lines = list.map(function (x) {
+      return { x: x, pts: x.s.points.filter(function (q) { return normOf(q) !== null; }).map(function (q) { return { p: q, y: normOf(q) }; }), marks: [] };
+    });
+    var dates = [], ys = [];
+    lines.forEach(function (l) { l.pts.forEach(function (q) { dates.push(t(q.p.date)); ys.push(q.y); }); });
+    var xMin = Math.min.apply(null, dates), xMax = Math.max.apply(null, dates);
+    if (xMax - xMin < 864e5 * 60) { xMin -= 864e5 * 30; xMax += 864e5 * 30; }
+    var xPad = (xMax - xMin) * 0.03; xMin -= xPad; xMax += xPad;
+    var yMin = Math.max(CLAMP_LO, Math.min(0, Math.min.apply(null, ys)) - 0.15);
+    var yMax = Math.min(CLAMP_HI, Math.max(1, Math.max.apply(null, ys)) + 0.15);
+    var X = function (ms) { return m.l + (ms - xMin) / (xMax - xMin || 1) * (W - m.l - m.r); };
+    var clamp = function (v) { return Math.max(yMin, Math.min(yMax, v)); };
+    var Y = function (v) { return m.t + (1 - (clamp(v) - yMin) / (yMax - yMin)) * (H - m.t - m.b); };
+
+    var root = svg("svg", { viewBox: "0 0 " + W + " " + H, height: H, tabindex: "0", role: "img", "aria-label": "Общий график: " + list.map(function (x) { return x.s.name; }).join(", ") });
+    root.appendChild(svg("rect", { x: m.l, y: Y(1), width: W - m.l - m.r, height: Y(0) - Y(1), fill: "var(--band)" }));
+    var g = svg("g", { class: "axis" });
+    [[1, "верхняя граница"], [0, "нижняя граница"]].forEach(function (r) {
+      g.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: Y(r[0]), y2: Y(r[0]), stroke: "var(--axis)", "stroke-width": 1 }));
+      g.appendChild(svg("text", { x: m.l - 8, y: Y(r[0]) + 4, "text-anchor": "end" }, r[1]));
+    });
+    g.appendChild(svg("text", { x: m.l - 8, y: Y(0.5) + 4, "text-anchor": "end" }, "норма"));
+    if (Y(yMax) < Y(1) - 24) g.appendChild(svg("text", { x: m.l - 8, y: (Y(yMax) + Y(1)) / 2 + 4, "text-anchor": "end" }, "выше нормы ▲"));
+    if (Y(yMin) > Y(0) + 24) g.appendChild(svg("text", { x: m.l - 8, y: (Y(yMin) + Y(0)) / 2 + 4, "text-anchor": "end" }, "ниже нормы ▼"));
+    g.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b, stroke: "var(--axis)", "stroke-width": 1 }));
+    var spanYears = (xMax - xMin) / (365.25 * 864e5), xt = [];
+    if (spanYears >= 2) {
+      for (var yr = new Date(xMin).getUTCFullYear() + 1; Date.UTC(yr, 0, 1) <= xMax; yr++) xt.push([Date.UTC(yr, 0, 1), String(yr)]);
+      while (xt.length > 8) xt = xt.filter(function (_, i) { return i % 2 === 0; });
+    } else {
+      var d0 = new Date(xMin); d0.setUTCDate(1); d0.setUTCMonth(d0.getUTCMonth() + 1);
+      var stepM = spanYears > 1 ? 2 : 1;
+      for (; d0.getTime() <= xMax; d0.setUTCMonth(d0.getUTCMonth() + stepM))
+        xt.push([d0.getTime(), String(d0.getUTCMonth() + 1).padStart(2, "0") + "." + d0.getUTCFullYear()]);
+      while (xt.length > 9) xt = xt.filter(function (_, i) { return i % 2 === 0; });
+    }
+    xt.forEach(function (x) { g.appendChild(svg("text", { x: X(x[0]), y: H - m.b + 16, "text-anchor": "middle" }, x[1])); });
+    root.appendChild(g);
+
+    lanes.forEach(function (c, li) {
+      var yLane = 6 + li * LANE, left = m.l, right = W - m.r;
+      var xs = c.events.map(function (e) { return Math.min(Math.max(X(t(e.date)), left), right); });
+      root.appendChild(svg("rect", { x: xs[0], y: yLane + 9, width: Math.max(2, right - xs[0]), height: 6, rx: 3, fill: "var(--med)", opacity: 0.35 }));
+      c.events.forEach(function (e, i) {
+        var tk = svg("rect", { x: xs[i] - 1.5, y: yLane + 6, width: 3, height: 12, rx: 1.5, fill: "var(--med)" });
+        tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + e.dose : "") + " — «" + e.quote + "»"));
+        root.appendChild(tk);
+        root.appendChild(svg("line", { x1: xs[i], x2: xs[i], y1: m.t, y2: H - m.b, stroke: "var(--med)", "stroke-width": 1, opacity: 0.5 }));
+      });
+      var label = svg("text", { x: xs[0], y: yLane + 4, class: "medlabel" }, laneText(c));
+      root.appendChild(label);
+      requestAnimationFrame(function () {
+        var w = label.getComputedTextLength ? label.getComputedTextLength() : 0;
+        if (xs[0] + w > W - 4) label.setAttribute("x", Math.max(4, W - 4 - w));
+      });
+    });
+
+    lines.forEach(function (l) {
+      var grp = svg("g", {});
+      if (l.pts.length > 1) grp.appendChild(svg("path", { d: l.pts.map(function (q, i) { return (i ? "L" : "M") + X(t(q.p.date)) + "," + Y(q.y); }).join(""),
+        fill: "none", stroke: l.x.color, "stroke-width": 2, "stroke-dasharray": l.x.dash, "stroke-linejoin": "round", "stroke-linecap": "round", class: "gline" }));
+      l.pts.forEach(function (q) {
+        var cx = X(t(q.p.date)), cy = Y(q.y);
+        grp.appendChild(svg("circle", { cx: cx, cy: cy, r: 4.5, fill: l.x.color, stroke: "var(--surface-1)", "stroke-width": 2 }));
+        if (q.y > yMax || q.y < yMin) grp.appendChild(svg("text", { x: cx, y: cy + (q.y > yMax ? -8 : 16), "text-anchor": "middle", class: "tick" }, (q.y > yMax ? "↑ " : "↓ ") + q.p.text));
+      });
+      l.g = grp;
+      root.appendChild(grp);
+    });
+    // the name of the line under the pointer, right next to it
+    var nameTag = svg("text", { class: "endlabel", visibility: "hidden" });
+    root.appendChild(nameTag);
+
+    var cross = svg("line", { y1: m.t, y2: H - m.b, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden" });
+    root.appendChild(cross);
+    var hit = svg("rect", { x: m.l - 12, y: 0, width: W - m.l - m.r + 24, height: H, fill: "transparent" });
+    root.appendChild(hit);
+    var tip = el("div", { class: "tip" });
+    box.appendChild(root);
+    box.appendChild(tip);
+    var uniq = dates.filter(function (d, i) { return dates.indexOf(d) === i; }).sort(function (a, b) { return a - b; });
+
+    function highlight(key) {
+      lines.forEach(function (l) {
+        var on = !key || l.x.s.key === key;
+        l.g.setAttribute("opacity", on ? 1 : 0.25);
+        var path = l.g.querySelector("path");
+        if (path) path.setAttribute("stroke-width", key && on ? 3.5 : 2);
+      });
+    }
+    // The line nearest to the pointer at this date (or, between measurements, nearest along its segment).
+    function lineAt(px, py) {
+      var best = null, bestD = 1e9;
+      lines.forEach(function (l) {
+        var xy = l.pts.map(function (q) { return [X(t(q.p.date)), Y(q.y)]; });
+        for (var i = 0; i < xy.length; i++) {
+          var d = Math.hypot(xy[i][0] - px, xy[i][1] - py);
+          if (i + 1 < xy.length && px >= xy[i][0] && px <= xy[i + 1][0]) {
+            var k = (px - xy[i][0]) / ((xy[i + 1][0] - xy[i][0]) || 1);
+            d = Math.min(d, Math.abs(xy[i][1] + k * (xy[i + 1][1] - xy[i][1]) - py));
+          }
+          if (d < bestD) { bestD = d; best = l; }
+        }
+      });
+      return bestD <= 28 ? best : null;
+    }
+    var current = -1;
+    function show(i, near) {
+      current = i;
+      var d = uniq[i], x = X(d);
+      cross.setAttribute("x1", x); cross.setAttribute("x2", x); cross.setAttribute("visibility", "visible");
+      highlight(near ? near.x.s.key : null);
+      tip.replaceChildren();
+      if (near) {
+        var head = el("div", { class: "row" });
+        head.appendChild(el("span", { class: "sw", style: "background:" + near.x.color }));
+        head.appendChild(el("b", null, near.x.s.name + (near.x.s.unit ? ", " + near.x.s.unit : "")));
+        tip.appendChild(head);
+        var lastQ = near.pts[near.pts.length - 1];
+        nameTag.textContent = near.x.s.name;
+        nameTag.setAttribute("x", Math.min(X(t(lastQ.p.date)) + 8, W - 4));
+        nameTag.setAttribute("y", Y(lastQ.y) - 8);
+        nameTag.setAttribute("text-anchor", X(t(lastQ.p.date)) + 8 > W - 160 ? "end" : "start");
+        nameTag.setAttribute("visibility", "visible");
+      } else nameTag.setAttribute("visibility", "hidden");
+      tip.appendChild(el("div", { class: "muted" }, fmtDate(new Date(d).toISOString().slice(0, 10))));
+      lines.forEach(function (l) {
+        l.pts.filter(function (q) { return t(q.p.date) === d; }).forEach(function (q) {
+          var r = el("div", { class: "row" });
+          if (near && l !== near) r.style.opacity = "0.6";
+          r.appendChild(el("span", { class: "sw", style: "background:" + l.x.color }));
+          r.appendChild(el("span", null, l.x.s.name + ": "));
+          r.appendChild(el("b", null, q.p.text + (l.x.s.unit ? " " + l.x.s.unit : "")));
+          r.appendChild(el("span", { class: "muted" }, " норма " + fmtRange(q.p.lo, q.p.hi) + (q.p.out ? " · " + outLabel(q.p.out) : "") + (q.p.printed ? " · * " + q.p.printed : "")));
+          tip.appendChild(r);
+        });
+      });
+      tip.style.display = "block";
+      var scale = box.clientWidth / W, left = x * scale + 14;
+      if (left + tip.offsetWidth > box.clientWidth) left = x * scale - tip.offsetWidth - 14;
+      tip.style.left = Math.max(0, left) + "px";
+      tip.style.top = (m.t * scale) + "px";
+    }
+    function hide() { cross.setAttribute("visibility", "hidden"); nameTag.setAttribute("visibility", "hidden"); tip.style.display = "none"; highlight(null); }
+    hit.addEventListener("pointermove", function (e) {
+      var r = root.getBoundingClientRect(), px = (e.clientX - r.left) * (W / r.width), py = (e.clientY - r.top) * (H / r.height), best = 0;
+      uniq.forEach(function (d, i) { if (Math.abs(X(d) - px) < Math.abs(X(uniq[best]) - px)) best = i; });
+      show(best, lineAt(px, py));
+    });
+    hit.addEventListener("pointerleave", hide);
+    root.addEventListener("focus", function () { show(uniq.length - 1, null); });
+    root.addEventListener("blur", hide);
+    root.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowLeft") { show(Math.max(0, current - 1), null); e.preventDefault(); }
+      if (e.key === "ArrowRight") { show(Math.min(uniq.length - 1, current + 1), null); e.preventDefault(); }
+    });
+    return { highlight: highlight };
+  }
+
+  // ---------- all results as a table: usual lab sections, dates ascending ----------
+  function labTableSection(series) {
+    var nav = document.getElementById("catnav");
+    var root = document.getElementById("labtable");
+    nav.replaceChildren();
+    root.replaceChildren();
+    var byKey = {};
+    series.forEach(function (s) { byKey[s.key] = s; });
+    var shortDate = function (iso) { var p = iso.split("-"); return p[2] + "." + p[1] + "." + p[0].slice(2); };
+    var any = false;
+    DATA.categories.forEach(function (c) {
+      var rows = c.keys.map(function (k) { return byKey[k]; }).filter(Boolean);
+      if (!rows.length) return;
+      any = true;
+      var dates = [];
+      rows.forEach(function (s) { s.points.forEach(function (p) { if (dates.indexOf(p.date) < 0) dates.push(p.date); }); });
+      dates.sort();
+      var lastOut = function (s) { return s.points[s.points.length - 1].out; };
+      var highNow = rows.filter(function (s) { return lastOut(s) === "high"; }).length;
+      var lowNow = rows.filter(function (s) { return lastOut(s) === "low"; }).length;
+      var outNow = highNow + lowNow;
+
+      var chip = el("a", { href: "#cat-" + c.id });
+      chip.appendChild(el("span", null, c.title));
+      chip.appendChild(el("span", { class: "n", title: "всего анализов" }, String(rows.length)));
+      if (highNow) chip.appendChild(el("span", { class: "hi", title: "выше нормы" }, "▲ " + highNow));
+      if (lowNow) chip.appendChild(el("span", { class: "lo", title: "ниже нормы" }, "▼ " + lowNow));
+      chip.addEventListener("click", function () { var d = document.getElementById("cat-" + c.id); if (d) d.open = true; });
+      nav.appendChild(chip);
+
+      var box = el("details", { class: "cat", id: "cat-" + c.id });
+      box.open = outNow > 0;
+      var sum = el("summary");
+      sum.appendChild(el("span", null, c.title));
+      sum.appendChild(el("span", { class: "meta" }, "показателей: " + rows.length + " · дат: " + dates.length + (outNow ? " · сейчас вне нормы: " + outNow : "")));
+      box.appendChild(sum);
+      var wrap = el("div", { class: "ltwrap" });
+      var tb = el("table", { class: "lt" });
+      var thead = el("thead"), hr = el("tr");
+      hr.appendChild(el("th", { class: "nm", scope: "col" }, "Показатель"));
+      hr.appendChild(el("th", { scope: "col", style: "text-align:left" }, "Норма"));
+      dates.forEach(function (d) { hr.appendChild(el("th", { scope: "col", title: fmtDate(d) }, shortDate(d))); });
+      thead.appendChild(hr);
+      tb.appendChild(thead);
+      var body = el("tbody");
+      rows.forEach(function (s) {
+        var r = el("tr");
+        var nm = el("th", { class: "nm", scope: "row" });
+        nm.appendChild(el("span", null, s.name));
+        if (s.unit) nm.appendChild(el("span", { class: "u" }, s.unit));
+        r.appendChild(nm);
+        // Norm of the latest value that has one: a value copied from a report's text often has none.
+        var withRef = s.points.filter(function (p) { return p.ref || p.lo !== null || p.hi !== null; });
+        var last = withRef.length ? withRef[withRef.length - 1] : s.points[s.points.length - 1];
+        r.appendChild(el("td", { class: "ref" }, last.ref || fmtRange(last.lo, last.hi)));
+        dates.forEach(function (d) {
+          var p = s.points.filter(function (x) { return x.date === d; })[0];
+          if (!p) { r.appendChild(el("td", { class: "empty" }, "·")); return; }
+          var td = el("td", { class: "v" + (p.out ? " out" : ""), title: fmtDate(d) + " · норма " + (p.ref || fmtRange(p.lo, p.hi)) + " · документ №" + p.doc + (p.printed ? " · " + p.printed : "") });
+          td.appendChild(el("span", null, p.text));
+          if (p.printed) td.appendChild(el("sup", { class: "muted", "aria-label": p.printed }, "*"));
+          if (p.out) td.appendChild(el("span", { class: "f " + (p.out === "high" ? "hi" : "lo"), "aria-label": p.out === "high" ? "выше нормы" : "ниже нормы" }, p.out === "high" ? "▲" : "▼"));
+          r.appendChild(td);
+        });
+        body.appendChild(r);
+      });
+      tb.appendChild(body);
+      wrap.appendChild(tb);
+      box.appendChild(wrap);
+      root.appendChild(box);
+      // the newest dates are on the right: show them first
+      var toEnd = function () { wrap.scrollLeft = wrap.scrollWidth; };
+      box.addEventListener("toggle", toEnd);
+      requestAnimationFrame(toEnd);
+    });
+    if (!any) root.appendChild(el("div", { class: "empty" }, "Нет анализов за выбранный период."));
   }
 
   // ---------- conclusions timeline (newest first) ----------

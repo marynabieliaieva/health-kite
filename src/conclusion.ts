@@ -6,7 +6,7 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { documentContent, MODEL, type PageInput } from "./extract.js";
 import { numbersIn } from "./numbers.js";
-import { foldCode, matchQuote, unionBox } from "./textmatch.js";
+import { foldCode, locateByName, matchQuote, normWord, unionBox } from "./textmatch.js";
 import type { Check, ConclusionExtraction, ConclusionItem, DocType, Evidence, VerifiedItem } from "./types.js";
 
 const ItemSchema = z.object({
@@ -23,7 +23,7 @@ const ItemSchema = z.object({
   legible: z.boolean().describe("false if any word of the quote is uncertain (e.g. handwriting)"),
 });
 
-const ConclusionSchema = z.object({
+export const ConclusionSchema = z.object({
   patient_name: z.string().nullable(),
   birth_date: z.string().nullable(),
   document_date: z.string().nullable().describe("Date of the visit/study as printed"),
@@ -107,10 +107,22 @@ export function verifyConclusion(passes: ConclusionExtraction[], evidence: Evide
 
   const items = all.map(({ item, checks }): VerifiedItem => {
     const m = matchQuote(item.quote, evidence.tokens);
+    // Not found word for word, but its own name is on exactly one line (OCR misread "SP100" as "SP400"):
+    // show that line so a person can check it, instead of calling the quote invented.
+    const byName = m.score < QUOTE_OK && !m.located ? locateByName(item.quote, evidence.tokens, item.page) : null;
     if (m.score >= QUOTE_OK) {
       checks.push({ id: "quote-found", level: "ok", message: `Цитата найдена в ${src} (${Math.round(m.score * 100)}% слов)` });
+    } else if (byName) {
+      checks.push({ id: "quote-line-misread", level: "warn", message: `Строка найдена по названию, но OCR прочёл её с ошибками («${byName.seen}») — сверьте с фрагментом` });
     } else if (m.score >= QUOTE_WEAK) {
       checks.push({ id: "quote-partial", level: "warn", message: `Цитата найдена в ${src} лишь частично (${Math.round(m.score * 100)}% слов) — сверьте с оригиналом` });
+    } else if (m.located && m.missingNumbers?.length) {
+      // The line is certainly found (its unique words are there); only the number was read differently.
+      checks.push({
+        id: "quote-number-misread",
+        level: "error",
+        message: `Строка найдена в ${src}, но число ${item.quote.split(/\s+/).filter((w) => m.missingNumbers!.includes(normWord(w))).join(", ") || m.missingNumbers.join(", ")} ${src === "OCR" ? "OCR прочёл" : "в тексте записано"} иначе — сверьте число с фрагментом`,
+      });
     } else {
       checks.push({ id: "quote-not-found", level: "error", message: `Цитаты нет в ${src} (${Math.round(m.score * 100)}% слов) — возможна выдумка или неразборчивый почерк` });
     }
@@ -142,7 +154,14 @@ export function verifyConclusion(passes: ConclusionExtraction[], evidence: Evide
     return {
       ...item,
       match: m.score,
-      box: unionBox(m.tokens.filter((t) => t.page === item.page)),
+      // A crop is shown only where the quote was really found: a "closest" other line would mislead.
+      // Partial matches share common words with neighbouring lines ("Anti … negativní"): a crop is shown
+      // only when the quote's own distinctive words are at that place.
+      box: byName
+        ? unionBox(byName.tokens)
+        : m.score >= QUOTE_OK || m.located || (m.score >= QUOTE_WEAK && (!m.rareTotal || (m.rareHere ?? 0) > 0))
+          ? unionBox(m.tokens.filter((t) => t.page === item.page))
+          : null,
       checks,
       status: hasError || hasWarn ? "needs_review" : "confirmed",
     };

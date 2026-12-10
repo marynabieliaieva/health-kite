@@ -10,7 +10,7 @@ export interface DrugInfo {
 }
 
 export const DRUGS: DrugInfo[] = [
-  { id: "levothyroxine", name: "Левотироксин", aliases: ["левотироксин", "l-тироксин", "л-тироксин", "l-thyrox", "levothyrox", "эутирокс", "еутирокс", "euthyrox", "баготирокс"], targets: ["tsh", "ft4"] },
+  { id: "levothyroxine", name: "Левотироксин", aliases: ["левотироксин", "l-тироксин", "л-тироксин", "l-thyrox", "levothyrox", "эутирокс", "еутирокс", "euthyrox", "баготирокс", "letrox", "летрокс"], targets: ["tsh", "ft4"] },
   { id: "thiamazole", name: "Тиамазол", aliases: ["тиамазол", "тіамазол", "thiamazol", "тирозол", "мерказолил", "метимазол"], targets: ["tsh", "ft4"] },
   { id: "metformin", name: "Метформин", aliases: ["метформин", "метформін", "metformin", "сиофор", "сіофор", "глюкофаж", "glucophage"], targets: ["glucose", "hba1c"] },
   { id: "statin", name: "Статин", aliases: ["аторвастатин", "розувастатин", "симвастатин", "питавастатин", "atorvastatin", "rosuvastatin", "аторис", "крестор", "роксера", "липримар", "торвакард"], targets: ["chol", "ldl", "tg"] },
@@ -60,11 +60,13 @@ export function buildCourses(items: MedItem[]): MedCourse[] {
   for (const i of items) {
     if (i.section !== "medication") continue;
     const info = findDrug(`${i.drug ?? ""} ${i.quote}`);
-    const raw = (i.drug ?? i.quote).trim();
-    const id = info ? info.id : `drug:${raw.toLowerCase().split(/\s+/)[0]}`;
+    // Without a drug name the quote itself names the course ("FA: trvale pouze vitamíny…"), shortened.
+    const raw = (i.drug ?? i.quote.replace(/^\s*[A-ZÁ-Ž]{2,4}:\s*/u, "")).trim();
+    const short = i.drug ? raw.split(/\s+/)[0] : raw.length > 40 ? `${raw.slice(0, 40)}…` : raw;
+    const id = info ? info.id : `drug:${short.toLowerCase()}`;
     let c = courses.get(id);
     if (!c) {
-      courses.set(id, (c = { id, name: info ? info.name : raw.split(/\s+/)[0], drug_id: info?.id ?? null, targets: info?.targets ?? [], events: [] }));
+      courses.set(id, (c = { id, name: info ? info.name : short, drug_id: info?.id ?? null, targets: info?.targets ?? [], events: [] }));
     }
     c.events.push({ date: i.date, dose: i.dose, quote: i.quote, doc: i.doc, who: i.who });
   }
