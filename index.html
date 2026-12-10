@@ -12,10 +12,13 @@ form { display:flex; flex-direction:column; gap:12px; max-width:360px; margin-to
 input[type=password] { padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--text); font:inherit; }
 button { padding:12px 16px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
 button:disabled { opacity:.5; }
+.pwrow { display:flex; gap:8px; } .pwrow input { flex:1; min-width:0; }
+button.eye { background:var(--surface); border-color:var(--border); font-size:18px; padding:0 14px; }
+button.eye[aria-pressed=true] { border-color:var(--accent); }
 .error { padding:10px 14px; border-radius:8px; background:#3b1f1f; color:#ff8a8a; }
 </style></head><body><main>
 <h1>Пациенты</h1>
 <div class="muted">По номеру. Сводка каждого пациента зашифрована и открывается паролем.</div>
 <div class="list"><a class="pat" href="p/1263/"><span class="num">№ 1263</span><span class="muted">🔒 вход</span></a><a class="pat" href="p/4186/"><span class="num">№ 4186</span><span class="muted">🔒 вход</span></a></div>
-<p class="muted" style="font-size:13px;margin-top:24px">Обновлено 10.12.2026, 22:18</p>
+<p class="muted" style="font-size:13px;margin-top:24px">Обновлено 10.12.2026, 22:26</p>
 </main></body></html>
