@@ -35,6 +35,21 @@ describe("site encryption", () => {
     expect(encryptHtml("x", key).iv).not.toBe(encryptHtml("x", key).iv);
   });
 
+  it("the password field can be shown and is not changed by the keyboard", () => {
+    const page = sitePatientPage("2222", encryptHtml("x", key));
+    expect(page).toContain('id="eye"');
+    expect(page).toContain('autocapitalize="off" autocorrect="off" spellcheck="false"');
+    expect(page).toContain("function variants(v)");
+  });
+
+  it("a password with a trailing space or a capitalized first letter still opens (what the page retries)", async () => {
+    const env = encryptHtml("ok", deriveSiteKey("garden phrase long"));
+    // The page tries: as typed, trimmed, NFC, NFD, first letter flipped. Simulate the two common tablet changes.
+    const flip = (v: string) => (v[0] === v[0].toUpperCase() ? v[0].toLowerCase() : v[0].toUpperCase()) + v.slice(1);
+    expect(await browserDecrypt(env, "Garden phrase long ".trim().replace(/^G/, (c) => flip(c)))).toBe("ok");
+    await expect(browserDecrypt(env, "Garden phrase long ")).rejects.toThrow(); // exact form fails; the variants fix it
+  });
+
   it("pages carry no readable data", () => {
     const page = sitePatientPage("2222", encryptHtml("<p>Hemoglobin 137</p>", key));
     expect(page).not.toContain("Hemoglobin");

@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // The static site for GitLab Pages.
-//   npm run site-password -- <номер>     set the site password of a patient (asked twice, hidden, ≥ 12 characters)
+//   npm run site-password -- <номер>     set the site password of a patient (asked twice, hidden, ≥ 12 characters; --show to see it)
+//   npm run site-password -- <номер> --check   does this password open the site? (--show to see what you type)
 //   npm run site                         build out/site/ (home page + encrypted overview of each patient with a site password)
 //   npm run site -- --github             build and push to the branch gh-pages of this repository (GitHub Pages)
 //   npm run site -- --publish <папка>    build, copy into <папка>/public of the local clone of the GitLab project, commit and push
 // Options: --patients data/patients.json  --keys data/site-keys.json  --out out/site
 import { execFileSync } from "node:child_process";
+import { pbkdf2Sync } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -119,14 +121,26 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       if (!number) throw new Error("Использование: npm run site-password -- <номер пациента> [--remove]");
       if (!loadPatients(patientsFile).some((p) => p.number === number)) throw new Error(`Пациента № ${number} нет в ${patientsFile}`);
       const keys = loadSiteKeys(keysFile);
+      const show = args.includes("--show");
+      if (args.includes("--check")) {
+        // Does this password open the site? Same derivation as the browser, with the stored salt.
+        const k = keys[number];
+        if (!k) throw new Error(`У № ${number} нет пароля сайта`);
+        const typed = await askHidden("Пароль для проверки: ", show);
+        const got = pbkdf2Sync(typed, Buffer.from(k.salt, "base64"), k.iterations, 32, "sha256").toString("base64");
+        console.log(got === k.key
+          ? `Верно: этот пароль открывает сайт № ${number} (${[...typed].length} символов). Если на планшете не открывается — нажмите там 👁 и сравните, что введено.`
+          : `Не совпадает: этим паролем сайт № ${number} не откроется. Задайте пароль заново: npm run site-password -- ${number} --show`);
+        process.exit(0);
+      }
       if (args.includes("--remove")) {
         delete keys[number];
         console.log(`Пароль сайта для № ${number} снят: при следующем обновлении сайта его страница исчезнет.`);
       } else {
         console.log(`Пароль сайта для № ${number}: хотя бы 12 символов, лучше фраза из нескольких слов.`);
         console.log("Не тот же, что ПИН в приложении: этот пароль нельзя подобрать перебором только если он длинный.");
-        const a = await askHidden("Пароль: ");
-        const b = await askHidden("Ещё раз: ");
+        const a = await askHidden("Пароль: ", show);
+        const b = await askHidden("Ещё раз: ", show);
         if (a !== b) throw new Error("Пароли не совпали, ничего не изменено.");
         keys[number] = deriveSiteKey(a);
         console.log(`Пароль сайта для № ${number} сохранён (в ${keysFile} — только ключ, не пароль). Обновите сайт: npm run site -- --publish <папка>`);

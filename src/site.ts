@@ -71,12 +71,94 @@ form { display:flex; flex-direction:column; gap:12px; max-width:360px; margin-to
 input[type=password] { padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--text); font:inherit; }
 button { padding:12px 16px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
 button:disabled { opacity:.5; }
+.pwrow { display:flex; gap:8px; } .pwrow input { flex:1; min-width:0; }
+button.eye { background:var(--surface); border-color:var(--border); font-size:18px; padding:0 14px; }
+button.eye[aria-pressed=true] { border-color:var(--accent); }
 .error { padding:10px 14px; border-radius:8px; background:#3b1f1f; color:#ff8a8a; }
 `;
 
+/**
+ * Text size on the site: on a tablet or phone (touch screen) everything is 2 times larger by default;
+ * «A−» / «A+» in the corner change it, and the choice is remembered on this device.
+ */
+export const SITE_ZOOM_DEFAULT_TOUCH = 2;
+/**
+ * Applies the size BEFORE the page draws: charts are drawn for the width they get, so drawing them first and
+ * enlarging afterwards would shrink them. Goes into <head>.
+ */
+export const ZOOM_EARLY = `<script>(function () { try {
+  var z = parseFloat(localStorage.getItem("health-kite-zoom-v2") || "") || ((window.matchMedia && matchMedia("(pointer: coarse)").matches) ? ${SITE_ZOOM_DEFAULT_TOUCH} : 1);
+  document.documentElement.style.zoom = String(z);
+} catch (e) {} })();</script>`;
+export const ZOOM_SNIPPET = `<div id="hk-zoom" style="position:fixed;right:8px;top:8px;z-index:9999;display:flex;gap:6px;font:14px system-ui,sans-serif">
+<button type="button" data-z="-1" aria-label="Мельче" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A−</button>
+<button type="button" data-z="1" aria-label="Крупнее" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A+</button>
+</div>
+<script>
+(function () {
+  var KEY = "health-kite-zoom-v2", STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 3.5, 4];
+  var touch = window.matchMedia && matchMedia("(pointer: coarse)").matches;
+  var z = parseFloat(localStorage.getItem(KEY) || "") || (touch ? ${SITE_ZOOM_DEFAULT_TOUCH} : 1);
+  function apply() { document.documentElement.style.zoom = String(z); }
+  apply();
+  // What is in the middle of the screen before the size changes, described so that it can be found again
+  // after the overview redraws itself (the redraw replaces every element).
+  function sel(s) { return window.CSS && CSS.escape ? CSS.escape(s) : s.replace(/["\\\\]/g, "\\\\$&"); }
+  function describe() {
+    var e = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+    for (var x = e; x && x !== document.body && x !== document.documentElement; x = x.parentElement) {
+      if (x.matches && x.matches("tr[data-key]")) {
+        var d = x.closest("details[id]");
+        return { q: (d ? "#" + sel(d.id) + " " : "") + 'tr[data-key="' + sel(x.getAttribute("data-key")) + '"]' };
+      }
+      if (x.matches && x.matches(".card, .hcard, .course")) {
+        var h = x.querySelector("h3, b");
+        if (h) return { q: ".card, .hcard, .course", text: h.textContent };
+      }
+      if (x.id && x.id !== "hk-zoom") return { q: "#" + sel(x.id) };
+    }
+    var max = document.documentElement.scrollHeight - window.innerHeight;
+    return { ratio: max > 0 ? window.scrollY / max : 0 };
+  }
+  function find(a) {
+    if (!a.q) return null;
+    var list = document.querySelectorAll(a.q);
+    for (var i = 0; i < list.length; i++) {
+      if (a.text === undefined) return list[i];
+      var h = list[i].querySelector("h3, b");
+      if (h && h.textContent === a.text) return list[i];
+    }
+    return null;
+  }
+  document.querySelectorAll("#hk-zoom button").forEach(function (b) {
+    b.onclick = function () {
+      var i = STEPS.indexOf(z); if (i < 0) i = STEPS.indexOf(1);
+      i = Math.max(0, Math.min(STEPS.length - 1, i + Number(b.dataset.z)));
+      z = STEPS[i];
+      try { localStorage.setItem(KEY, String(z)); } catch (e) {}
+      var anchor = describe();
+      var open = Array.prototype.map.call(document.querySelectorAll("details[id][open]"), function (d) { return d.id; });
+      var sideways = {};
+      document.querySelectorAll("details[id] .ltwrap").forEach(function (w) { if (w.scrollLeft) sideways[w.closest("details[id]").id] = w.scrollLeft; });
+      apply();
+      // The overview redraws its charts on resize: give them the new width.
+      try { window.dispatchEvent(new Event("resize")); } catch (e) {}
+      // After the redraw: the same categories open, the same date columns, the same place in the middle of the screen.
+      setTimeout(function () {
+        open.forEach(function (id) { var d = document.getElementById(id); if (d) d.open = true; });
+        Object.keys(sideways).forEach(function (id) { var w = document.querySelector("#" + sel(id) + " .ltwrap"); if (w) w.scrollLeft = sideways[id]; });
+        var el = find(anchor);
+        if (el) el.scrollIntoView({ block: "center" });
+        else if (anchor.ratio !== undefined) window.scrollTo(0, anchor.ratio * (document.documentElement.scrollHeight - window.innerHeight));
+      }, 400);
+    };
+  });
+})();
+</script>`;
+
 const HEAD = (title: string) =>
   `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-  `<meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title><style>${STYLE}</style></head>`;
+  `<meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title>${ZOOM_EARLY}<style>${STYLE}</style></head>`;
 
 /** Home page: numbers only, every patient behind a password. */
 export function siteIndex(numbers: string[], builtAt: string): string {
@@ -86,7 +168,7 @@ export function siteIndex(numbers: string[], builtAt: string): string {
 <div class="muted">По номеру. Сводка каждого пациента зашифрована и открывается паролем.</div>
 <div class="list">${sorted.map((n) => `<a class="pat" href="p/${esc(n)}/"><span class="num">№ ${esc(n)}</span><span class="muted">🔒 вход</span></a>`).join("")}</div>
 <p class="muted" style="font-size:13px;margin-top:24px">Обновлено ${esc(builtAt)}</p>
-</main></body></html>`;
+</main>${ZOOM_SNIPPET}</body></html>`;
 }
 
 /**
@@ -100,7 +182,10 @@ export function sitePatientPage(number: string, env: Envelope): string {
 <h1>№ ${esc(number)} 🔒</h1>
 <div class="muted">Сводка зашифрована. Введите пароль — она расшифруется только на этом устройстве.</div>
 <form id="f">
-  <input type="password" id="pw" placeholder="Пароль" autocomplete="current-password" autofocus required>
+  <div class="pwrow">
+    <input type="password" id="pw" placeholder="Пароль" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" autofocus required>
+    <button type="button" class="eye" id="eye" aria-label="Показать пароль" aria-pressed="false">👁</button>
+  </div>
   <div class="error" id="err" hidden></div>
   <button id="ok" type="submit">Открыть</button>
 </form>
@@ -114,7 +199,9 @@ export function sitePatientPage(number: string, env: Envelope): string {
   var raw = function (u8) { var s = ""; for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); };
   function show(html) {
     var back = '<a href="../../" style="position:fixed;right:12px;bottom:12px;z-index:9999;background:#191919;color:#338ced;border:1px solid rgba(255,255,255,.15);border-radius:999px;padding:6px 12px;font:14px system-ui,sans-serif;text-decoration:none">← Все пациенты</a>';
-    document.open(); document.write(html.replace("</body>", back + "</body>")); document.close();
+    var zoom = ${JSON.stringify(ZOOM_SNIPPET).replace(/</g, "\\u003c")};
+    var early = ${JSON.stringify(ZOOM_EARLY).replace(/</g, "\\u003c")};
+    document.open(); document.write(html.replace("<head>", "<head>" + early).replace("</body>", back + zoom + "</body>")); document.close();
   }
   async function open(keyBytes) {
     var key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
@@ -127,24 +214,49 @@ export function sitePatientPage(number: string, env: Envelope): string {
   }
   var saved = null;
   try { saved = sessionStorage.getItem(store); } catch (e) {}
-  if (saved) open(b64(saved)).then(show, function () { try { sessionStorage.removeItem(store); } catch (e) {} });
-  var err = document.getElementById("err"), ok = document.getElementById("ok");
+  // Opened again in the same tab: decrypt with the remembered key once this page has fully loaded
+  // (document.write while the page is still loading would add to it instead of replacing it).
+  if (saved) {
+    var reopen = function () { open(b64(saved)).then(show, function () { try { sessionStorage.removeItem(store); } catch (e) {} }); };
+    if (document.readyState === "complete") reopen(); else window.addEventListener("load", reopen);
+  }
+  var err = document.getElementById("err"), ok = document.getElementById("ok"), pw = document.getElementById("pw"), eye = document.getElementById("eye");
+  // The eye shows what was actually typed: tablet keyboards add a capital letter, a space or another layout.
+  eye.onclick = function () {
+    var shown = pw.type === "password";
+    pw.type = shown ? "text" : "password";
+    eye.setAttribute("aria-pressed", String(shown));
+    eye.setAttribute("aria-label", shown ? "Скрыть пароль" : "Показать пароль");
+    pw.focus();
+  };
+  /** What tablet keyboards change on their own: spaces at the ends, the first letter's case, the Unicode form of accented letters. */
+  function variants(v) {
+    var flip = v ? (v[0] === v[0].toUpperCase() ? v[0].toLowerCase() : v[0].toUpperCase()) + v.slice(1) : v;
+    var out = [];
+    [v, v.trim(), v.normalize("NFC"), v.normalize("NFD"), flip, flip.trim()].forEach(function (x) { if (x && out.indexOf(x) < 0) out.push(x); });
+    return out;
+  }
   if (!window.crypto || !crypto.subtle) { err.textContent = "Этот браузер не умеет расшифровывать: откройте страницу по https в Safari или Chrome."; err.hidden = false; ok.disabled = true; }
   document.getElementById("f").onsubmit = async function (e) {
     e.preventDefault();
     ok.disabled = true; err.hidden = true; ok.textContent = "Расшифровываю…";
-    try {
-      var k = await derive(document.getElementById("pw").value);
-      var html = await open(k);
-      try { sessionStorage.setItem(store, raw(k)); } catch (e2) {}
-      show(html);
-    } catch (e3) {
-      err.textContent = "Неверный пароль"; err.hidden = false;
-      ok.disabled = false; ok.textContent = "Открыть";
+    var tries = variants(pw.value);
+    for (var i = 0; i < tries.length; i++) {
+      try {
+        var k = await derive(tries[i]);
+        var html = await open(k);
+        try { sessionStorage.setItem(store, raw(k)); } catch (e2) {}
+        show(html);
+        return;
+      } catch (e3) { /* next variant */ }
     }
+    err.textContent = "Неверный пароль. Нажмите 👁, чтобы увидеть, что введено: нет ли лишней заглавной буквы, пробела или другой раскладки.";
+    err.hidden = false;
+    ok.disabled = false; ok.textContent = "Открыть";
   };
 })();
 </script>
+${ZOOM_SNIPPET}
 </body></html>`;
 }
 

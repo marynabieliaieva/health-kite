@@ -633,7 +633,8 @@ dialog .row { display:flex; gap:10px; justify-content:flex-end; }
   <h2 id="pw-title" style="margin:0">№ <span id="pw-num"></span> 🔒</h2>
   <div class="muted">Введите пароль, чтобы открыть страницы пациента.</div>
   <form id="pw-form">
-    <input type="password" id="pw-input" placeholder="Пароль" autocomplete="current-password" required>
+    <div style="display:flex;gap:8px"><input type="password" id="pw-input" placeholder="Пароль" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required style="flex:1;min-width:0">
+    <button class="btn" type="button" id="pw-eye" aria-label="Показать пароль" aria-pressed="false">👁</button></div>
     <div class="error" id="pw-error" hidden></div>
     <div class="row">
       <button class="btn" type="button" id="pw-cancel">Отмена</button>
@@ -650,12 +651,20 @@ dialog .row { display:flex; gap:10px; justify-content:flex-end; }
       e.preventDefault();
       number = a.dataset.number;
       document.getElementById("pw-num").textContent = number;
-      input.value = ""; err.hidden = true;
+      input.value = ""; input.type = "password"; err.hidden = true;
       dlg.showModal();
       input.focus();
     });
   });
   document.getElementById("pw-cancel").onclick = function () { dlg.close(); };
+  var eye = document.getElementById("pw-eye");
+  eye.onclick = function () {
+    var shown = input.type === "password";
+    input.type = shown ? "text" : "password";
+    eye.setAttribute("aria-pressed", String(shown));
+    eye.setAttribute("aria-label", shown ? "Скрыть пароль" : "Показать пароль");
+    input.focus();
+  };
   form.onsubmit = async function (e) {
     e.preventDefault();
     ok.disabled = true; err.hidden = true;

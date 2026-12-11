@@ -157,7 +157,7 @@ export function summarizePanels(series: DashSeries[], computed: DashSeries[]): P
         });
       } else if (pts.some((p) => p.out)) {
         const lastOut = [...pts].reverse().find((p) => p.out)!;
-        findings.push({ level: "trend", text: `${name}: сейчас в норме (${last.text}${unit}), но ${fmtDate(lastOut.date)} был ${lastOut.out === "high" ? "выше" : "ниже"} нормы (${lastOut.text})` });
+        findings.push({ level: "trend", text: `${name}: ${fmtDate(last.date)} в норме (${last.text}${unit}), но ${fmtDate(lastOut.date)} был ${lastOut.out === "high" ? "выше" : "ниже"} нормы (${lastOut.text})` });
       }
     }
     if (findings.length === 0 && members.length) findings.push({ level: "ok", text: `Показатели группы (${members.length}) в последних анализах — в пределах норм бланков.` });

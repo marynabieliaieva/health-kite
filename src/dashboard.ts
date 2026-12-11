@@ -253,13 +253,13 @@ h1 { font-size: 22px; margin: 0; } h2 { font-size: 17px; margin: 28px 0 10px; }
 .sub { color: var(--text-secondary); margin: 2px 0 16px; }
 .filters { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
 .filters select, .filters button { font: inherit; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr)); gap: 12px; }
 .tile, .card, .alerts, .timeline { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
 .tile .label { color: var(--text-secondary); font-size: 13px; } .tile .value { font-size: 26px; font-weight: 600; margin-top: 2px; }
 .alerts ul { margin: 0; padding: 0; list-style: none; } .alerts li { padding: 4px 0; display: flex; gap: 8px; align-items: baseline; }
 .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--critical); color: #fff; white-space: nowrap; }
 .muted { color: var(--text-secondary); }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 12px; }
 .card h3 { font-size: 15px; margin: 0; font-weight: 600; } .card .meta { color: var(--text-secondary); font-size: 12px; margin-bottom: 6px; }
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; overflow: visible; }
@@ -291,7 +291,7 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
 .medlabel { fill: var(--text-secondary); font-size: 11px; }
 .meds .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
 .meds select { font: inherit; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
-.meds .pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 12px; }
+.meds .pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 12px; }
 .ba { font-size: 13px; margin-top: 6px; } .ba b { font-weight: 600; }
 .caution { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
 .course { padding: 8px 0; border-top: 1px solid var(--grid); } .course:first-child { border-top: 0; }
@@ -300,7 +300,7 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
 .study .topic { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--band); }
 .study .t { font-weight: 600; margin: 4px 0 2px; } .study .src { font-size: 12px; color: var(--text-secondary); }
 .study p { margin: 4px 0; } .study a { color: var(--series-1); word-break: break-all; font-size: 13px; }
-.health { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
+.health { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 12px; }
 .hcard { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
 .hcard h3 { margin: 0 0 6px; font-size: 15px; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .hcard ul { margin: 0; padding-left: 18px; } .hcard li { margin: 2px 0; font-size: 13px; }
@@ -318,22 +318,34 @@ details.cat { background: var(--surface-1); border: 1px solid var(--border); bor
 details.cat > summary { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 10px 16px; font-size: 16px; font-weight: 600; color: var(--text-primary); cursor: pointer; }
 details.cat > summary .meta { font-size: 13px; font-weight: 400; color: var(--text-secondary); }
 .ltwrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border-top: 1px solid var(--grid); }
+/* Nothing wider than the screen (tablet with large text): blocks shrink, charts scale, other tables scroll inside themselves. */
+.card, .hcard, .chart, .ba, h1, h2, h3, details { min-width: 0; max-width: 100%; }
+.chart svg { max-width: 100%; height: auto; }
+table:not(.lt) { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 table.lt { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; margin: 0; font-size: 14px; }
 table.lt th, table.lt td { padding: 9px 12px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
 table.lt thead th { font-size: 12px; font-weight: 600; color: var(--text-secondary); text-align: right; background: var(--surface-1); }
 table.lt td.v { text-align: right; }
-table.lt .nm { position: sticky; left: 0; z-index: 1; background: var(--surface-1); text-align: left; white-space: normal; min-width: 190px; max-width: 260px; box-shadow: 1px 0 0 var(--grid); }
-table.lt thead .nm { z-index: 2; }
+/* The name and the norm stay in view while the dates scroll: both columns are fixed-width and sticky. */
+table.lt { --nmw: 120px; --refw: 76px; }
+table.lt td.v { padding-left: 7px; padding-right: 7px; }
+table.lt .nm { position: sticky; left: 0; z-index: 1; background: var(--surface-1); text-align: left; white-space: normal; overflow-wrap: anywhere;
+  box-sizing: border-box; width: var(--nmw); min-width: var(--nmw); max-width: var(--nmw); padding: 6px 4px 6px 6px; line-height: 1.25; }
+table.lt .ref { position: sticky; left: var(--nmw); z-index: 1; background: var(--surface-1); white-space: normal;
+  box-sizing: border-box; width: var(--refw); min-width: var(--refw); max-width: var(--refw); padding: 6px 4px; line-height: 1.25; box-shadow: 1px 0 0 var(--grid); }
+table.lt thead .nm, table.lt thead .ref { z-index: 2; }
 table.lt .nm .u { display: block; font-size: 12px; color: var(--text-secondary); }
-table.lt td.ref { color: var(--text-secondary); font-size: 13px; text-align: left; }
+table.lt td.ref { color: var(--text-secondary); font-size: 12px; text-align: left; }
 table.lt td.v.out { font-weight: 700; }
 table.lt td.v.out .f { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--critical); color: #fff; font-size: 11px; font-weight: 700; }
 table.lt td.v.out .f.lo { background: var(--series-1); }
 table.lt td.empty { color: var(--axis); text-align: center; }
 table.lt tbody tr:hover td { background: var(--band); }
-@media (max-width: 1100px) { table.lt { font-size: 15px; } table.lt th, table.lt td { padding: 10px 12px; } table.lt .nm { min-width: 160px; max-width: 200px; } }
+@media (max-width: 1100px) { table.lt { font-size: 15px; } table.lt th, table.lt td { padding: 10px 8px; } } 
 .hcard.open { cursor: pointer; transition: border-color .15s; } .hcard.open:hover, .hcard.open:focus-visible { border-color: var(--series-1); outline: none; }
 .hcard .more { color: var(--series-1); font-size: 12px; margin-top: 6px; }
+.hcard .more .chartlink { color: var(--text-secondary); }
+table.lt tr.hl th, table.lt tr.hl td { background: color-mix(in srgb, var(--series-1) 25%, var(--surface-1)); transition: background .4s; }
 .gbtn { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--series-1); cursor: pointer; margin-left: 8px; }
 dialog.group { width: min(1200px, 96vw); max-height: 94vh; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-1); color: var(--text-primary); padding: 16px 20px; }
 dialog.group::backdrop { background: rgba(0,0,0,.6); }
@@ -368,7 +380,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 <h2>Состояние здоровья: что не так</h2>
 <div class="note" style="margin:-4px 0 10px">Сводка цифр из подтверждённых анализов по группам связанных показателей и диагнозы из выписок. Это не диагноз: что это значит, объяснит врач (или обзор Claude ниже).</div>
 <div class="health" id="health"></div>
-<h2>Сейчас вне нормы</h2>
+<h2>Вне нормы в последних анализах</h2>
 <div class="alerts" id="alerts"></div>
 <h2 id="lab-table">Все анализы по категориям</h2>
 <div class="note" style="margin:-4px 0 10px">Каждая строка — показатель, столбцы — даты по возрастанию (свежие справа; таблицу можно листать вбок). ▲▼ — вне нормы бланка; нажмите на категорию, чтобы раскрыть или свернуть.</div>
@@ -582,11 +594,16 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   function pairCard(course, s, xMin, xMax) {
     var c = el("div", { class: "card" });
     c.appendChild(el("h3", null, course.name + " → " + s.name + (s.unit ? ", " + s.unit : "")));
+    c.appendChild(el("div", { class: "muted", style: "font-size:13px" }, "Приём " + coursePeriod(course) + (course.replaced_by ? " · дальше " + course.replaced_by.name : "")));
     var num = s.points.filter(function (p) { return p.value !== null; });
     var box = el("div", { class: "chart" });
     c.appendChild(box);
     var lo = Math.min(xMin, Date.parse(course.events[0].date + "T00:00:00Z")), hi = xMax;
-    requestAnimationFrame(function () { drawChart(box, s, num, lo, hi, [course]); });
+    // The drug and the others of its group on the same chart: where one ends, the next begins.
+    var lanes = course.group
+      ? DATA.courses.filter(function (o) { return o.group === course.group && (o === course || (s.analyte_id && o.targets.indexOf(s.analyte_id) >= 0)); })
+      : [course];
+    requestAnimationFrame(function () { drawChart(box, s, num, lo, hi, lanes); });
     var l = linkFor(course.id, s.key);
     var ba = el("div", { class: "ba" });
     if (l && l.before) {
@@ -596,11 +613,15 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       ba.appendChild(el("b", null, "До назначения: "));
       ba.appendChild(document.createTextNode("анализов нет"));
     }
+    var seq = function (list) { return list.map(function (p) { return p.text + outMark(p.out) + " (" + fmtDate(p.date) + ")"; }).join(" → "); };
     ba.appendChild(el("br"));
-    ba.appendChild(el("b", null, "После: "));
-    ba.appendChild(document.createTextNode(l && l.after.length
-      ? l.after.map(function (p) { return p.text + outMark(p.out) + " (" + fmtDate(p.date) + ")"; }).join(" → ")
-      : "анализов ещё нет"));
+    ba.appendChild(el("b", null, "Во время приёма: "));
+    ba.appendChild(document.createTextNode(l && l.during.length ? seq(l.during) : "анализов нет"));
+    if (course.end) {
+      ba.appendChild(el("br"));
+      ba.appendChild(el("b", null, "После замены" + (course.replaced_by ? " на " + course.replaced_by.name : "") + ": "));
+      ba.appendChild(document.createTextNode(l && l.after_end.length ? seq(l.after_end) : "анализов ещё нет"));
+    }
     c.appendChild(ba);
     if (l && !l.expected) c.appendChild(el("div", { class: "caution" }, "Этот показатель обычно не связывают с этим препаратом — пара выбрана вручную."));
     return c;
@@ -614,15 +635,29 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       return;
     }
     root.appendChild(el("div", { class: "caution", style: "margin:0 0 10px" },
-      "Полоса начинается с даты первого назначения по выписке и идёт до конца данных: когда приём реально начался и закончился, выписки не говорят. Совпадение по времени — не доказательство, что изменение вызвано препаратом. Обсуждайте с врачом."));
+      "Полоса — время приёма по выпискам: от первого назначения до замены другим препаратом той же группы (серая черта) или до конца данных. Когда приём реально начался и закончился, выписки точно не говорят. Совпадение по времени — не доказательство, что изменение вызвано препаратом. Обсуждайте с врачом."));
+
+    // every drug with each analyte it is meant to affect, in order of the first prescription
+    var auto = el("div", { class: "pairs" });
+    var nAuto = 0;
+    DATA.courses.forEach(function (c) {
+      DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0 && s.points.some(function (p) { return p.value !== null; }); })
+        .forEach(function (s) { auto.appendChild(pairCard(c, s, xMin, xMax)); nAuto++; });
+    });
+    if (nAuto) {
+      root.appendChild(el("h3", { style: "margin:4px 0 8px" }, "Препарат и его анализы"));
+      root.appendChild(auto);
+    }
 
     // free choice of any drug × any analyte
+    root.appendChild(el("h3", { style: "margin:18px 0 8px" }, "Другая пара"));
     var controls = el("div", { class: "controls" });
     var selC = el("select", { "aria-label": "Препарат" });
     DATA.courses.forEach(function (c) { selC.appendChild(el("option", { value: c.id }, c.name)); });
     var selS = el("select", { "aria-label": "Показатель" });
     function fillSeries() {
       selS.replaceChildren();
+      selS.appendChild(el("option", { value: "" }, "— выберите показатель —"));
       var c = DATA.courses.filter(function (x) { return x.id === selC.value; })[0];
       var expected = DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; });
       var others = DATA.series.filter(function (s) { return expected.indexOf(s) < 0; });
@@ -646,7 +681,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       chosen.replaceChildren();
       var c = DATA.courses.filter(function (x) { return x.id === selC.value; })[0];
       var s = seriesByKey(selS.value);
-      if (c && s) chosen.appendChild(pairCard(c, s, xMin, xMax));
+      if (c && s && selS.value) chosen.appendChild(pairCard(c, s, xMin, xMax));
     }
     selC.addEventListener("change", function () { fillSeries(); showChosen(); });
     selS.addEventListener("change", showChosen);
@@ -665,6 +700,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       var h = el("div");
       h.appendChild(el("span", { class: "swatch" }));
       h.appendChild(el("b", null, c.name));
+      h.appendChild(el("span", null, " · " + coursePeriod(c) + (c.replaced_by ? " → " + c.replaced_by.name : "")));
       var targets = DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; }).map(function (s) { return s.name; });
       h.appendChild(el("span", { class: "muted" }, targets.length ? " · связанные показатели: " + targets.join(", ") : " · связанных показателей в базе нет"));
       d.appendChild(h);
@@ -756,6 +792,22 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   }
 
   // ---------- "what is wrong": one card per group, then doctors' diagnoses ----------
+  /**
+   * From a health group to its analyses in the table «Все анализы по категориям»: opens the categories
+   * that hold the group's rows, marks those rows for a moment and scrolls to the first one.
+   */
+  function goToTable(p) {
+    var rows = [];
+    document.querySelectorAll("#labtable tr[data-key]").forEach(function (r) { if (p.keys.indexOf(r.getAttribute("data-key")) >= 0) rows.push(r); });
+    if (!rows.length) { var t = document.getElementById("labtable"); if (t) t.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    rows.forEach(function (r) {
+      var d = r.closest("details"); if (d) d.open = true;
+      r.classList.add("hl");
+    });
+    setTimeout(function () { rows.forEach(function (r) { r.classList.remove("hl"); }); }, 3500);
+    rows[0].scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
   function healthSection() {
     var root = document.getElementById("health");
     root.replaceChildren();
@@ -763,7 +815,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     DATA.panels.filter(function (p) { return p.status !== "nodata"; })
       .sort(function (a, b) { return (a.status === "attention" ? 0 : 1) - (b.status === "attention" ? 0 : 1); })
       .forEach(function (p) {
-        var c = el("div", { class: "hcard open", tabindex: "0", role: "button", "aria-label": p.title + ": открыть общий график" });
+        var c = el("div", { class: "hcard open", tabindex: "0", role: "button", "aria-label": p.title + ": показать анализы группы в таблице" });
         var h = el("h3");
         h.appendChild(el("span", null, p.title));
         h.appendChild(el("span", { class: "st " + p.status }, ST[p.status]));
@@ -775,9 +827,15 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
           ul.appendChild(li);
         });
         c.appendChild(ul);
-        c.appendChild(el("div", { class: "more" }, "Общий график группы →"));
-        c.addEventListener("click", function () { openGroup(p); });
-        c.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openGroup(p); } });
+        var more = el("div", { class: "more" });
+        more.appendChild(el("span", null, "Анализы группы в таблице ↓"));
+        var chart = el("a", { href: "#", class: "chartlink" }, "общий график");
+        chart.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); openGroup(p); });
+        more.appendChild(document.createTextNode(" · "));
+        more.appendChild(chart);
+        c.appendChild(more);
+        c.addEventListener("click", function () { goToTable(p); });
+        c.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goToTable(p); } });
         root.appendChild(c);
       });
     if (DATA.diagnoses.length) {
@@ -882,13 +940,17 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     return c.name + ": " + c.events.map(function (e) {
       var d = shortDose(e.dose);
       return (d ? d + " " : "") + "с " + fmtDate(e.date);
-    }).join(" → ");
+    }).join(" → ") + (c.end ? " · по " + fmtDate(c.end) + (c.replaced_by ? " (заменён на " + c.replaced_by.name + ")" : "") : "");
+  }
+  /** "с 17.02.2023 по 03.02.2025" or "с 17.02.2023 — по сей день по выпискам". */
+  function coursePeriod(c) {
+    return "с " + fmtDate(c.events[0].date) + (c.end ? " по " + fmtDate(c.end) : " — продолжается по последней выписке");
   }
 
   function drawChart(box, s, pts, xMin, xMax, lanes) {
     lanes = lanes || [];
     var LANE = 20;
-    var W = Math.max(box.clientWidth, 280), H = 170 + lanes.length * LANE;
+    var W = Math.max(box.clientWidth, 220), H = 170 + lanes.length * LANE;
     var m = { l: 44, r: 64, t: 16 + lanes.length * LANE, b: 26 };
     var last = pts[pts.length - 1];
     var lo = last.lo, hi = last.hi;
@@ -948,8 +1010,15 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       var yLane = 6 + li * LANE;
       var left = m.l, right = W - m.r;
       var xs = c.events.map(function (e) { return Math.min(Math.max(X(e.date), left), right); });
+      var xEnd = c.end ? Math.min(Math.max(X(c.end), left), right) : right;
       var lane = svg("g", {});
-      lane.appendChild(svg("rect", { x: xs[0], y: yLane + 9, width: Math.max(2, right - xs[0]), height: 6, rx: 3, fill: "var(--med)", opacity: 0.35 }));
+      lane.appendChild(svg("rect", { x: xs[0], y: yLane + 9, width: Math.max(2, xEnd - xs[0]), height: 6, rx: 3, fill: "var(--med)", opacity: 0.35 }));
+      if (c.end) {
+        var cap = svg("rect", { x: xEnd - 1.5, y: yLane + 4, width: 3, height: 16, rx: 1, fill: "var(--text-secondary)" });
+        cap.appendChild(svg("title", {}, fmtDate(c.end) + ": " + c.name + " — конец приёма" + (c.replaced_by ? ", дальше " + c.replaced_by.name : "")));
+        lane.appendChild(cap);
+        lane.appendChild(svg("line", { x1: xEnd, x2: xEnd, y1: m.t, y2: H - m.b, stroke: "var(--text-secondary)", "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.6 }));
+      }
       c.events.forEach(function (e, i) {
         var tk = svg("rect", { x: xs[i] - 1.5, y: yLane + 6, width: 3, height: 12, rx: 1.5, fill: "var(--med)" });
         tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + e.dose : "") + " — «" + e.quote + "», документ №" + e.doc));
@@ -1107,7 +1176,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     box.replaceChildren();
     if (!list.length) { box.appendChild(el("div", { class: "empty" }, "Выберите показатели в списке слева или нажмите «Показать все».")); return null; }
     var LANE = 20;
-    var W = Math.max(box.clientWidth, 320), H = Math.max(380, Math.min(560, window.innerHeight * 0.62)) + lanes.length * LANE;
+    var W = Math.max(box.clientWidth, 240), H = Math.max(380, Math.min(560, window.innerHeight * 0.62)) + lanes.length * LANE;
     var m = { l: 112, r: 24, t: 16 + lanes.length * LANE, b: 30 };
     var lines = list.map(function (x) {
       return { x: x, pts: x.s.points.filter(function (q) { return normOf(q) !== null; }).map(function (q) { return { p: q, y: normOf(q) }; }), marks: [] };
@@ -1151,7 +1220,14 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     lanes.forEach(function (c, li) {
       var yLane = 6 + li * LANE, left = m.l, right = W - m.r;
       var xs = c.events.map(function (e) { return Math.min(Math.max(X(t(e.date)), left), right); });
-      root.appendChild(svg("rect", { x: xs[0], y: yLane + 9, width: Math.max(2, right - xs[0]), height: 6, rx: 3, fill: "var(--med)", opacity: 0.35 }));
+      var xEnd = c.end ? Math.min(Math.max(X(t(c.end)), left), right) : right;
+      root.appendChild(svg("rect", { x: xs[0], y: yLane + 9, width: Math.max(2, xEnd - xs[0]), height: 6, rx: 3, fill: "var(--med)", opacity: 0.35 }));
+      if (c.end) {
+        var cap = svg("rect", { x: xEnd - 1.5, y: yLane + 4, width: 3, height: 16, rx: 1, fill: "var(--text-secondary)" });
+        cap.appendChild(svg("title", {}, fmtDate(c.end) + ": " + c.name + " — конец приёма" + (c.replaced_by ? ", дальше " + c.replaced_by.name : "")));
+        root.appendChild(cap);
+        root.appendChild(svg("line", { x1: xEnd, x2: xEnd, y1: m.t, y2: H - m.b, stroke: "var(--text-secondary)", "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.6 }));
+      }
       c.events.forEach(function (e, i) {
         var tk = svg("rect", { x: xs[i] - 1.5, y: yLane + 6, width: 3, height: 12, rx: 1.5, fill: "var(--med)" });
         tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + e.dose : "") + " — «" + e.quote + "»"));
@@ -1302,19 +1378,19 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       box.open = outNow > 0;
       var sum = el("summary");
       sum.appendChild(el("span", null, c.title));
-      sum.appendChild(el("span", { class: "meta" }, "показателей: " + rows.length + " · дат: " + dates.length + (outNow ? " · сейчас вне нормы: " + outNow : "")));
+      sum.appendChild(el("span", { class: "meta" }, "показателей: " + rows.length + " · дат: " + dates.length + (outNow ? " · вне нормы в последнем анализе: " + outNow : "")));
       box.appendChild(sum);
       var wrap = el("div", { class: "ltwrap" });
       var tb = el("table", { class: "lt" });
       var thead = el("thead"), hr = el("tr");
       hr.appendChild(el("th", { class: "nm", scope: "col" }, "Показатель"));
-      hr.appendChild(el("th", { scope: "col", style: "text-align:left" }, "Норма"));
+      hr.appendChild(el("th", { class: "ref", scope: "col", style: "text-align:left" }, "Норма"));
       dates.forEach(function (d) { hr.appendChild(el("th", { scope: "col", title: fmtDate(d) }, shortDate(d))); });
       thead.appendChild(hr);
       tb.appendChild(thead);
       var body = el("tbody");
       rows.forEach(function (s) {
-        var r = el("tr");
+        var r = el("tr", { "data-key": s.key });
         var nm = el("th", { class: "nm", scope: "row" });
         nm.appendChild(el("span", null, s.name));
         if (s.unit) nm.appendChild(el("span", { class: "u" }, s.unit));
