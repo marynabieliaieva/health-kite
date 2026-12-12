@@ -649,10 +649,12 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     root.appendChild(el("div", { class: "caution", style: "margin:0 0 10px" },
       "Полоса — время приёма по выпискам: от первого назначения до замены другим препаратом той же группы (серая черта) или до конца данных. Когда приём реально начался и закончился, выписки точно не говорят. Совпадение по времени — не доказательство, что изменение вызвано препаратом. Обсуждайте с врачом."));
 
-    // every drug with each analyte it is meant to affect, in order of the first prescription
+    // newest first: the drug started last is on top (DATA.courses itself stays oldest-first for the end/replacement logic)
+    var newestFirst = DATA.courses.slice().reverse().sort(function (a, b) { return b.events[0].date.localeCompare(a.events[0].date); });
+    // every drug with each analyte it is meant to affect, newest first
     var auto = el("div", { class: "pairs" });
     var nAuto = 0;
-    DATA.courses.forEach(function (c) {
+    newestFirst.forEach(function (c) {
       DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0 && s.points.some(function (p) { return p.value !== null; }); })
         .forEach(function (s) { auto.appendChild(pairCard(c, s, xMin, xMax)); nAuto++; });
     });
@@ -707,7 +709,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 
     // every drug with its prescriptions as written
     var list = el("div", { style: "margin-top:14px" });
-    DATA.courses.forEach(function (c) {
+    newestFirst.forEach(function (c) {
       var d = el("div", { class: "course" });
       var h = el("div");
       h.appendChild(el("span", { class: "swatch" }));
@@ -717,7 +719,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       h.appendChild(el("span", { class: "muted" }, targets.length ? " · связанные показатели: " + targets.join(", ") : " · связанных показателей в базе нет"));
       d.appendChild(h);
       var ul = el("ul", { class: "ev" });
-      c.events.forEach(function (e) {
+      c.events.slice().reverse().forEach(function (e) {
         ul.appendChild(el("li", null, fmtDate(e.date) + (e.who ? " · " + e.who : "") + " · «" + e.quote + "» · документ №" + e.doc));
       });
       d.appendChild(ul);
