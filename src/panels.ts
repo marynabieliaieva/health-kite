@@ -233,30 +233,51 @@ export interface HistoryGroup {
   entries: HistoryEntry[];
 }
 
+/** The meaningful words of a statement: no accents, no numbers (a repeated line often differs only in a value), at least 3 letters. */
+export function statementWords(q: string): Set<string> {
+  return new Set(stripAccents(q).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3 && !/^\d+$/.test(w)));
+}
+/**
+ * Is `next` a repeat of the already shown statement `shown`? Yes when it shares (almost) all words of the shorter one
+ * — the same line with another value ("HbA1c 47" / "HbA1c 49"), cut off or continued ("… medikace kardiologem" /
+ * "… kardiologem (vysazena diuretika)") — and does not bring three or more new words (then it says something more,
+ * e.g. "… KI bisfosfonátů pro zuby"). Statements under 3 words are repeats only when identical.
+ */
+export function sameStatement(shown: Set<string>, next: Set<string>): boolean {
+  if (shown.size < 3 || next.size < 3) return false;
+  let common = 0;
+  for (const w of next) if (shown.has(w)) common++;
+  const extra = next.size - common;
+  return common / Math.min(shown.size, next.size) >= 0.7 && extra < 3;
+}
+
 /**
  * Anamnesis or diagnoses of one section, grouped by the doctor who wrote them (a document without a doctor's
  * name is kept apart, not attributed to anybody). `ru` = a Russian translation of a statement written in
  * another language (Czech), when one is stored.
  *
- * Repeats: by default a statement repeated in later documents of the same doctor is shown once, with the
- * date of its latest appearance. With `firstOnly` a statement is kept once across ALL doctors, at its
- * FIRST appearance (the doctor and date who wrote it first); a later one that is the same text, or only
- * the same text continued ("… s.r." / "… NNH 10/22"), counts as a repeat.
+ * Repeats (by meaning, see sameStatement): by default a statement is shown once across ALL doctors, with the date of
+ * its latest appearance. With `firstOnly` it is kept at its FIRST appearance (the doctor and date who wrote it
+ * first); a later one that is the same text, or only the same text continued ("… s.r." / "… NNH 10/22"), counts as a repeat.
  */
 export function historyGroups(rows: ItemRow[], section: string, ru: Record<string, string>, firstOnly = false): HistoryGroup[] {
   const norm = (q: string) => q.toLowerCase().replace(/[\s.,;:]+/g, " ").trim();
   const groups = new Map<string, HistoryGroup>();
-  const kept: string[] = [];
-  const same = (a: string, b: string) => a === b || (Math.min(a.length, b.length) >= 15 && (a.startsWith(b) || b.startsWith(a)));
+  // Every kept statement, across all doctors: a repeat is dropped wherever it comes from.
+  const kept: { n: string; words: Set<string> }[] = [];
+  // Identical, or the same text continued — unless the continuation brings three or more new words (it says more).
+  const extraWords = (shown: Set<string>, next: Set<string>) => [...next].filter((w) => !shown.has(w)).length;
+  const same = (k: { n: string; words: Set<string> }, n: string, words: Set<string>) =>
+    k.n === n || (Math.min(k.n.length, n.length) >= 15 && (k.n.startsWith(n) || n.startsWith(k.n)) && extraWords(k.words, words) < 3);
   const sorted = rows
     .filter((r) => r.section === section)
     .sort((a, b) => (firstOnly ? a.doc_date.localeCompare(b.doc_date) || a.document_id - b.document_id : b.doc_date.localeCompare(a.doc_date) || b.document_id - a.document_id));
   for (const r of sorted) {
     const key = r.doctor_name ?? `\u0000${r.doctor_specialty ?? ""}|${r.institution ?? ""}`;
     const n = norm(r.quote);
-    const dup = firstOnly ? kept.some((k) => same(k, n)) : kept.includes(`${key}|${n}`);
-    if (dup) continue;
-    kept.push(firstOnly ? n : `${key}|${n}`);
+    const words = statementWords(r.quote);
+    if (kept.some((k) => same(k, n, words) || sameStatement(k.words, words))) continue;
+    kept.push({ n, words });
     let g = groups.get(key);
     if (!g) {
       g = { doctor: r.doctor_name, role: [r.doctor_specialty ?? r.study_type, r.institution].filter(Boolean).join(" · ") || null, last: r.doc_date, entries: [] };

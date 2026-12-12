@@ -408,6 +408,8 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 .legend .lsw { flex: none; } .legend .lflag { margin-left: auto; font-size: 11px; color: var(--text-secondary); }
 @media (max-width: 760px) { .gbody { flex-direction: column; } .legend { width: 100%; max-height: 30vh; } }
 .tip .row { display: flex; gap: 6px; align-items: baseline; } .tip .sw { display: inline-block; width: 12px; height: 3px; border-radius: 2px; }
+/* «Последняя запись» of the current drug scheme: the content is half the text size (7px), the column title stays. */
+#meds-now > table td:last-child { font-size: 7px; }
 /* The «Документ» column of the vitals table: half the text size (7px). */
 #vitals th:last-child, #vitals td:last-child { font-size: 7px; }
 /* Text blocks are as large as the filter labels («Период»): 14px. Charts, badges and tooltips keep their own sizes. */
@@ -1021,7 +1023,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     note.textContent = L("От новых к старым, за всё время. Значения взяты из текста осмотров в документах. * — в этом осмотре не напечатано: ИМТ посчитан программой (вес / рост²), рост взят из ближайшего осмотра.");
     var n = function (x) { return x === null || x === undefined ? "—" : fmtNum(x); };
     root.appendChild(plainTable(["Дата", "Давление, мм рт. ст.", "Пульс, уд/мин", "Рост, см", "Вес, кг", "ИМТ", "Документ"], v.map(function (r) {
-      return [fmtDate(r.date), r.bp || "—", n(r.pulse), n(r.height) + (r.height_borrowed && r.height !== null ? " *" : ""), n(r.weight), n(r.bmi) + (r.bmi_calc && r.bmi !== null ? " *" : ""), docRef(r.doc, true)];
+      return [fmtDate(r.date), r.bp || "—", n(r.pulse), n(r.height) + (r.height_borrowed && r.height !== null ? " *" : ""), n(r.weight), (r.bmi === null ? "—" : String(Math.round(r.bmi))) + (r.bmi_calc && r.bmi !== null ? " *" : ""), docRef(r.doc, true)];
     })));
   }
 
