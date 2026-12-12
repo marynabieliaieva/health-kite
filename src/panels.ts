@@ -2,6 +2,7 @@
 // of what is out of range — the overview a person reads before the individual charts.
 // Everything here is arithmetic on confirmed values; no diagnosis is made.
 import type { DashItem, DashPoint, DashSeries } from "./dashboard.js";
+import type { ItemRow } from "./store.js";
 
 export interface PanelDef {
   id: string;
@@ -185,4 +186,40 @@ export function doctorDiagnoses(items: DashItem[]): { date: string; text: string
       return true;
     })
     .map((i) => ({ date: i.date, text: i.quote, who: i.who, icd10: i.icd10 }));
+}
+
+export interface HistoryEntry { date: string; text: string; ru: string | null; icd10: string | null }
+export interface HistoryGroup {
+  /** Doctor as printed; null when the document does not name one. */
+  doctor: string | null;
+  /** Specialty / kind of visit and the institution. */
+  role: string | null;
+  last: string;
+  entries: HistoryEntry[];
+}
+
+/**
+ * Anamnesis or diagnoses of one section, grouped by the doctor who wrote them (a document without a doctor's
+ * name is kept apart, not attributed to anybody). Newest first; the same statement repeated in later
+ * documents is shown once, with the date of its latest appearance. `ru` = a Russian translation of a
+ * statement written in another language (Czech), when one is stored.
+ */
+export function historyGroups(rows: ItemRow[], section: string, ru: Record<string, string>): HistoryGroup[] {
+  const norm = (q: string) => q.toLowerCase().replace(/\s+/g, " ").trim();
+  const groups = new Map<string, HistoryGroup>();
+  const seen = new Set<string>();
+  const sorted = rows.filter((r) => r.section === section).sort((a, b) => b.doc_date.localeCompare(a.doc_date) || b.document_id - a.document_id);
+  for (const r of sorted) {
+    const key = r.doctor_name ?? `\u0000${r.doctor_specialty ?? ""}|${r.institution ?? ""}`;
+    const dup = `${key}|${norm(r.quote)}`;
+    if (seen.has(dup)) continue;
+    seen.add(dup);
+    let g = groups.get(key);
+    if (!g) {
+      g = { doctor: r.doctor_name, role: [r.doctor_specialty ?? r.study_type, r.institution].filter(Boolean).join(" · ") || null, last: r.doc_date, entries: [] };
+      groups.set(key, g);
+    }
+    g.entries.push({ date: r.doc_date, text: r.quote, ru: ru[r.quote] ?? null, icd10: r.icd10 });
+  }
+  return [...groups.values()].sort((a, b) => b.last.localeCompare(a.last));
 }

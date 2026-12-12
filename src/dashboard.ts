@@ -7,7 +7,7 @@ import type { ResearchResult } from "./research.js";
 import { beforeAfter, buildCourses, type BeforeAfter, type MedCourse } from "./medications.js";
 import { categorize } from "./categories.js";
 import { ANALYTES, normalizeUnit } from "./analytes.js";
-import { computeIndices, doctorDiagnoses, summarizePanels, type PanelSummary } from "./panels.js";
+import { computeIndices, doctorDiagnoses, historyGroups, summarizePanels, type HistoryGroup, type PanelSummary } from "./panels.js";
 
 export interface DashPoint {
   date: string;
@@ -78,6 +78,8 @@ export interface DashboardData {
   categories: { id: string; title: string; keys: string[] }[];
   /** Diagnoses and conclusions from doctors, newest first. */
   diagnoses: { date: string; text: string; who: string | null; icd10: string | null }[];
+  /** Anamnesis and diagnoses from the doctors' conclusions, grouped by doctor. */
+  history: { anamnesis: HistoryGroup[]; diagnoses: HistoryGroup[] };
   /** Every drug × analyte pair: last value before the first prescription and values after it. */
   links: BeforeAfter[];
   /** Latest saved review; `stale` = the data changed after it was written. */
@@ -206,6 +208,11 @@ export function buildDashboardData(store: Store, patientId: number): DashboardDa
     panels: summarizePanels(series, computed),
     categories: categorize(series),
     diagnoses: doctorDiagnoses(items),
+    history: (() => {
+      const rows = store.items(patientId, ["anamnesis", "diagnosis"]);
+      const ru = store.translations("ru");
+      return { anamnesis: historyGroups(rows, "anamnesis", ru), diagnoses: historyGroups(rows, "diagnosis", ru) };
+    })(),
   };
 }
 
@@ -253,8 +260,16 @@ h1 { font-size: 22px; margin: 0; } h2 { font-size: 17px; margin: 28px 0 10px; }
 .sub { color: var(--text-secondary); margin: 2px 0 16px; }
 .filters { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
 .filters select, .filters button { font: inherit; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr)); gap: 12px; }
-.tile, .card, .alerts, .timeline { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+#range { margin: 0 4px; }
+.history { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 12px; }
+.history .hcard h3 { display: block; margin-bottom: 2px; } .history .role { color: var(--text-secondary); font-size: 12px; margin-bottom: 6px; }
+.history li .d { color: var(--text-secondary); font-size: 12px; margin-right: 4px; } .history .cs { color: var(--text-secondary); font-size: 12px; display: block; }
+.langsw { display: inline-flex; gap: 0; margin-left: 8px; vertical-align: middle; }
+.langsw button { font: inherit; font-size: 12px; padding: 2px 9px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-secondary); cursor: pointer; }
+.langsw button:first-child { border-radius: 6px 0 0 6px; } .langsw button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+.langsw button.on { color: var(--text-primary); background: var(--band); }
+.card, .alerts, .timeline { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.card, .alerts, .timeline { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
 .tile .label { color: var(--text-secondary); font-size: 13px; } .tile .value { font-size: 26px; font-weight: 600; margin-top: 2px; }
 .alerts ul { margin: 0; padding: 0; list-style: none; } .alerts li { padding: 4px 0; display: flex; gap: 8px; align-items: baseline; }
 .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--critical); color: #fff; white-space: nowrap; }
@@ -373,10 +388,16 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     <option value="36">Последние 3 года</option>
     <option value="60">Последние 5 лет</option>
   </select>
+  <span id="range" class="muted"></span>
   <button id="theme" type="button">Тема</button>
 </div>
 <div class="stale" id="unconfirmed" hidden></div>
-<div class="tiles" id="tiles"></div>
+<h2 id="anamnesis-title">Анамнез</h2>
+<div class="note" style="margin:-4px 0 10px" id="anamnesis-note"></div>
+<div class="history" id="anamnesis"></div>
+<h2 id="diagnoses-title">Диагнозы</h2>
+<div class="note" style="margin:-4px 0 10px" id="diagnoses-note"></div>
+<div class="history" id="diagnoses"></div>
 <h2>Состояние здоровья: что не так</h2>
 <div class="note" style="margin:-4px 0 10px">Сводка цифр из подтверждённых анализов по группам связанных показателей и диагнозы из выписок. Это не диагноз: что это значит, объяснит врач (или обзор Claude ниже).</div>
 <div class="health" id="health"></div>
@@ -467,6 +488,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   function render() {
     var from = cutoff();
     var inRange = function (d) { return !from || d >= from; };
+    IN_RANGE = inRange;
     var series = DATA.series.map(function (s) {
       return { key: s.key, analyte_id: s.analyte_id, name: s.name, unit: s.unit, points: s.points.filter(function (p) { return inRange(p.date); }) };
     }).filter(function (s) { return s.points.length > 0; });
@@ -496,19 +518,8 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       unc.textContent = "Предпросмотр: " + DATA.unconfirmed_documents + " из " + DATA.documents + " документов добавлены только по автоматическим проверкам, без вашей проверки в отчёте. В них вошли лишь значения, прошедшие все проверки; остальные ждут ручной сверки.";
     }
 
-    // tiles
-    var tiles = document.getElementById("tiles");
-    tiles.replaceChildren();
-    [["Документов в базе", String(DATA.documents)],
-     ["Показателей", String(series.length)],
-     ["Вне нормы за последний год", String(latestOut.length)],
-     ["Период данных", dates.length ? fmtDate(dates[0]) + " — " + fmtDate(dates[dates.length - 1]) : "—"]]
-      .forEach(function (x) {
-        var d = el("div", { class: "tile" });
-        d.appendChild(el("div", { class: "label" }, x[0]));
-        d.appendChild(el("div", { class: "value", style: x[0] === "Период данных" ? "font-size:16px" : "" }, x[1]));
-        tiles.appendChild(d);
-      });
+    // the dates of the data, next to the period filter
+    document.getElementById("range").textContent = dates.length ? fmtDate(dates[0]) + " — " + fmtDate(dates[dates.length - 1]) : "";
 
     // alerts
     var alerts = document.getElementById("alerts");
@@ -543,6 +554,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       return bo - ao || b.points.length - a.points.length || a.name.localeCompare(b.name);
     };
     CURRENT = series.concat(computed);
+    historySection();
     healthSection();
     panelsSection(series.concat(computed), xMin, xMax, numericCount);
     var rest = series.filter(function (s) { return !inPanel[s.key]; });
@@ -808,6 +820,64 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     rows[0].scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
+  // ---------- anamnesis and diagnoses from doctors' conclusions, by doctor; Russian / original (Czech) ----------
+  var HLANG = "ru";
+  var IN_RANGE = function () { return true; };
+  var HTXT = {
+    ru: { anamnesis: "Анамнез", diagnoses: "Диагнозы", noDoctor: "Врач не указан в документе",
+      noteA: "Из заключений врачей, по врачам; повторы показаны один раз с датой последнего документа. Это пересказ записей, не оценка.",
+      noteD: "Только то, что записал врач в заключении, с указанием врача. Коды МКБ-10 — как напечатаны в документе.",
+      none: "В подтверждённых заключениях нет записей." },
+    cs: { anamnesis: "Anamnéza", diagnoses: "Diagnózy", noDoctor: "Lékař v dokumentu neuveden",
+      noteA: "Z lékařských zpráv, podle lékařů; opakované záznamy jsou uvedeny jednou s datem posledního dokumentu. Text je opis originálu.",
+      noteD: "Pouze to, co lékař zapsal ve zprávě, s uvedením lékaře. Kódy MKN-10 jsou uvedeny tak, jak jsou v dokumentu.",
+      none: "V potvrzených zprávách nejsou žádné záznamy." }
+  };
+  function langSwitch(title, hasCs) {
+    title.querySelectorAll(".langsw").forEach(function (x) { x.remove(); });
+    if (!hasCs) return;
+    var sw = el("span", { class: "langsw" });
+    [["ru", "Русский"], ["cs", "Čeština"]].forEach(function (l) {
+      var b = el("button", { type: "button", class: HLANG === l[0] ? "on" : "" }, l[1]);
+      b.addEventListener("click", function () { HLANG = l[0]; historySection(); });
+      sw.appendChild(b);
+    });
+    title.appendChild(sw);
+  }
+  function historyBlock(id, groups, label, note) {
+    var root = document.getElementById(id);
+    root.replaceChildren();
+    var T = HTXT[HLANG];
+    groups = groups.map(function (g) {
+      return { doctor: g.doctor, role: g.role, last: g.last, entries: g.entries.filter(function (e) { return IN_RANGE(e.date); }) };
+    }).filter(function (g) { return g.entries.length; });
+    var hasCs = groups.some(function (g) { return g.entries.some(function (e) { return e.ru; }); });
+    var title = document.getElementById(id + "-title");
+    title.firstChild.textContent = T[label];
+    langSwitch(title, hasCs);
+    document.getElementById(id + "-note").textContent = T[note];
+    if (!groups.length) { root.appendChild(el("div", { class: "muted" }, T.none)); return; }
+    groups.forEach(function (g) {
+      var c = el("div", { class: "hcard" });
+      c.appendChild(el("h3", null, g.doctor || T.noDoctor));
+      if (g.role) c.appendChild(el("div", { class: "role" }, g.role));
+      var ul = el("ul");
+      g.entries.forEach(function (e) {
+        var li = el("li");
+        li.appendChild(el("span", { class: "d" }, fmtDate(e.date)));
+        li.appendChild(document.createTextNode(HLANG === "ru" && e.ru ? e.ru : e.text));
+        if (e.icd10) li.appendChild(document.createTextNode(" [" + e.icd10 + "]"));
+        ul.appendChild(li);
+      });
+      c.appendChild(ul);
+      root.appendChild(c);
+    });
+  }
+  function historySection() {
+    historyBlock("anamnesis", DATA.history.anamnesis, "anamnesis", "noteA");
+    historyBlock("diagnoses", DATA.history.diagnoses, "diagnoses", "noteD");
+  }
+
   function healthSection() {
     var root = document.getElementById("health");
     root.replaceChildren();
@@ -838,26 +908,6 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
         c.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goToTable(p); } });
         root.appendChild(c);
       });
-    if (DATA.diagnoses.length) {
-      var d = el("div", { class: "hcard", style: "grid-column: 1 / -1" });
-      d.appendChild(el("h3", null, "Диагнозы и заключения врачей"));
-      var ul2 = el("ul");
-      DATA.diagnoses.slice(0, 12).forEach(function (x) {
-        ul2.appendChild(el("li", null, fmtDate(x.date) + (x.who ? " · " + x.who : "") + ": «" + x.text + "»" + (x.icd10 ? " [" + x.icd10 + "]" : "")));
-      });
-      d.appendChild(ul2);
-      if (DATA.diagnoses.length > 12) {
-        var more = el("details");
-        more.appendChild(el("summary", null, "Все записи (" + DATA.diagnoses.length + ")"));
-        var ul3 = el("ul");
-        DATA.diagnoses.slice(12).forEach(function (x) {
-          ul3.appendChild(el("li", null, fmtDate(x.date) + (x.who ? " · " + x.who : "") + ": «" + x.text + "»" + (x.icd10 ? " [" + x.icd10 + "]" : "")));
-        });
-        more.appendChild(ul3);
-        d.appendChild(more);
-      }
-      root.appendChild(d);
-    }
   }
 
   // ---------- groups of related analytes: charts side by side, single values in a table ----------

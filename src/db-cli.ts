@@ -22,6 +22,7 @@ const USAGE = `Команды (npm run db -- ...):
   dashboard  [--patient ID] [--out out/dashboard.html]                страница с графиками и хронологией
   review     [--patient ID]                                           общий обзор от Claude (нужен вход в Anthropic) → в базу и в сводку
   research   [--patient ID]                                           свежие исследования из PubMed по проблемам пациента (≤ 10) → в сводку
+  translations <файл.json> [--lang ru]                                 переводы цитат (цитата → текст) для блоков «Анамнез» и «Диагнозы»
   delete <docId>                                                      удалить документ из базы
 Общее: --db <путь к базе> (по умолчанию data/health-kite.db)`;
 
@@ -204,6 +205,11 @@ async function main(): Promise<void> {
         await mkdir(dirname(file), { recursive: true });
         await writeFile(file, renderDashboard(dashboardWithReview(store, pid)));
         console.log(`Найдено исследований: ${result.studies.length}. Сводка: ${file}`);
+        break;
+      }
+      case "translations": {
+        const map = JSON.parse(await readFile(rest[0], "utf8")) as Record<string, string>;
+        console.log(`Переводов сохранено: ${store.setTranslations((flags.lang as string) ?? "ru", map)}`);
         break;
       }
       case "delete": {

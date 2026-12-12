@@ -90,6 +90,14 @@ CREATE TABLE IF NOT EXISTS research (
   data_hash   TEXT NOT NULL,
   body        TEXT NOT NULL               -- studies found on PubMed, JSON
 );
+
+-- Russian text for quotes written in another language (the quote itself stays the source of truth)
+CREATE TABLE IF NOT EXISTS translations (
+  lang        TEXT NOT NULL,
+  quote       TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  PRIMARY KEY (lang, quote)
+);
 `;
 
 // ---------- input: confirmed.json from the review reports ----------
@@ -217,6 +225,8 @@ export interface ItemRow {
   doc_date: string;
   doc_type: string;
   doctor_specialty: string | null;
+  doctor_name: string | null;
+  institution: string | null;
   study_type: string | null;
   section: string;
   quote: string;
@@ -515,12 +525,29 @@ export class Store {
       .all(patientId) as never;
   }
 
+  /** Saves translations of quotes (quote → text) for a language; an existing one is replaced. Returns how many. */
+  setTranslations(lang: string, map: Record<string, string>): number {
+    const ins = this.db.prepare("INSERT OR REPLACE INTO translations(lang, quote, text) VALUES (?, ?, ?)");
+    let n = 0;
+    this.tx(() => {
+      for (const [q, t] of Object.entries(map)) {
+        if (q.trim() && t.trim()) { ins.run(lang, q, t); n++; }
+      }
+    });
+    return n;
+  }
+
+  translations(lang: string): Record<string, string> {
+    const rows = this.db.prepare("SELECT quote, text FROM translations WHERE lang = ?").all(lang) as { quote: string; text: string }[];
+    return Object.fromEntries(rows.map((r) => [r.quote, r.text]));
+  }
+
   /** Statements from conclusions, optionally of some sections only, in date order. */
   items(patientId: number, sections?: string[]): ItemRow[] {
     const filter = sections?.length ? `AND c.section IN (${sections.map(() => "?").join(",")})` : "";
     return this.db
       .prepare(
-        `SELECT d.doc_date, d.doc_type, d.doctor_specialty, d.study_type, c.section, c.quote, c.icd10, c.drug, c.dose, d.id AS document_id
+        `SELECT d.doc_date, d.doc_type, d.doctor_specialty, d.doctor_name, d.institution, d.study_type, c.section, c.quote, c.icd10, c.drug, c.dose, d.id AS document_id
          FROM conclusion_items c JOIN documents d ON d.id = c.document_id
          WHERE d.patient_id = ? ${filter} ORDER BY d.doc_date, d.id, c.id`,
       )
