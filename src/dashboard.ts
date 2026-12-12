@@ -301,6 +301,7 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
 .sev.discuss_soon { background: var(--serious); color: #fff; } .sev.attention { background: var(--warning); color: #0b0b0b; }
 .sev.info { background: var(--band); color: var(--text-primary); }
 .ver { font-size: 12px; margin-left: 6px; } .ver.verified { color: var(--good-text); } .ver.check { color: var(--text-primary); }
+.ev li.cur { color: var(--text-primary); font-weight: 600; background: var(--band); border-left: 3px solid var(--series-1); border-radius: 4px; margin-left: -8px; padding: 1px 6px; list-style-position: inside; }
 .ev { font-size: 12px; color: var(--text-secondary); margin: 4px 0 0; padding-left: 18px; }
 .q { margin-top: 6px; } .q b { font-weight: 600; }
 .medlabel { fill: var(--text-secondary); font-size: 11px; }
@@ -720,8 +721,11 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       h.appendChild(el("span", { class: "muted" }, targets.length ? " · связанные показатели: " + targets.join(", ") : " · связанных показателей в базе нет"));
       d.appendChild(h);
       var ul = el("ul", { class: "ev" });
-      c.events.slice().reverse().forEach(function (e) {
-        ul.appendChild(el("li", null, fmtDate(e.date) + (e.who ? " · " + e.who : "") + " · «" + e.quote + "» · документ №" + e.doc));
+      // the top (newest) line is highlighted for a drug prescribed in the current year
+      var thisYear = DATA.generated_at.slice(0, 4);
+      c.events.slice().reverse().forEach(function (e, idx) {
+        var li = el("li", idx === 0 && e.date.slice(0, 4) === thisYear ? { class: "cur" } : null, fmtDate(e.date) + (e.who ? " · " + e.who : "") + " · «" + e.quote + "» · документ №" + e.doc);
+        ul.appendChild(li);
       });
       d.appendChild(ul);
       list.appendChild(d);
