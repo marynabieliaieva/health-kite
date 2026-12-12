@@ -361,6 +361,13 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
 details.cat { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px; scroll-margin-top: 12px; }
 details.cat > summary { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 10px 16px; font-size: 16px; font-weight: 600; color: var(--text-primary); cursor: pointer; }
 details.cat > summary .meta { font-size: 13px; font-weight: 400; color: var(--text-secondary); }
+/* A closed table says it can be opened: an outlined chevron at the right of the title (turned up when open), a tint on hover. */
+details.cat > summary { list-style: none; border-radius: 10px; } details.cat > summary::-webkit-details-marker { display: none; }
+details.cat > summary:hover, details.cat > summary:focus-visible { background: var(--band); outline: none; }
+details.cat > summary::after { content: "▾"; margin-left: auto; flex: none; width: 24px; height: 24px; box-sizing: border-box; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--text-secondary); border-radius: 50%; color: var(--text-primary); font-size: 14px; line-height: 1; font-weight: 400; transition: transform .2s; }
+details.cat[open] > summary::after { transform: rotate(180deg); }
+details.cat[open] > summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .ltwrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border-top: 1px solid var(--grid); }
 /* Nothing wider than the screen (tablet with large text): blocks shrink, charts scale, other tables scroll inside themselves. */
 .card, .hcard, .chart, .ba, h1, h2, h3, details { min-width: 0; max-width: 100%; }
@@ -368,7 +375,7 @@ details.cat > summary .meta { font-size: 13px; font-weight: 400; color: var(--te
 table:not(.lt) { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 table.lt { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; margin: 0; font-size: 14px; }
 table.lt th, table.lt td { padding: 9px 12px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
-table.lt thead th { font-size: 12px; font-weight: 600; color: var(--text-secondary); text-align: right; background: var(--surface-1); }
+table.lt thead th { font-size: 12px; font-weight: 600; color: var(--text-primary); text-align: right; background: var(--band); border-bottom: 1px solid var(--axis); }
 table.lt td.v { text-align: right; }
 /* The name and the norm stay in view while the dates scroll: both columns are fixed-width and sticky. */
 table.lt { --nmw: 120px; --refw: 76px; }
@@ -377,7 +384,7 @@ table.lt .nm { position: sticky; left: 0; z-index: 1; background: var(--surface-
   box-sizing: border-box; width: var(--nmw); min-width: var(--nmw); max-width: var(--nmw); padding: 6px 4px 6px 6px; line-height: 1.25; }
 table.lt .ref { position: sticky; left: var(--nmw); z-index: 1; background: var(--surface-1); white-space: normal;
   box-sizing: border-box; width: var(--refw); min-width: var(--refw); max-width: var(--refw); padding: 6px 4px; line-height: 1.25; box-shadow: 1px 0 0 var(--grid); }
-table.lt thead .nm, table.lt thead .ref { z-index: 2; }
+table.lt thead .nm, table.lt thead .ref { z-index: 2; background: var(--band); }
 table.lt .nm .u { display: block; font-size: 12px; color: var(--text-secondary); }
 table.lt td.ref { color: var(--text-secondary); font-size: 12px; text-align: left; }
 table.lt td.v.out { font-weight: 700; }
@@ -412,11 +419,17 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 #meds-now > table td:last-child { font-size: 7px; }
 /* The «Документ» column of the vitals table: half the text size (7px). */
 #vitals th:last-child, #vitals td:last-child { font-size: 7px; }
-/* Scroll hint of the analyses tables: fade + chevron on the side with more columns, shadow under the fixed columns. */
-.ltshell { position: relative; }
-.ltshell::after { content: "›"; position: absolute; top: 0; right: 0; bottom: 0; width: 36px; z-index: 3; display: flex; align-items: center; justify-content: flex-end; padding-right: 7px;
-  font-size: 24px; line-height: 1; color: var(--text-secondary); background: linear-gradient(to right, transparent, var(--surface-1) 80%); pointer-events: none; opacity: 0; transition: opacity .2s; }
-.ltshell.more-right::after { opacity: 1; }
+/* Scroll hint of the analyses tables: a soft fade and a thin-outlined arrow on each side that has more columns
+   (the left one stands right after the fixed «Показатель» / «Норма» columns), a shadow under the fixed columns once scrolled. */
+.ltshell { position: relative; --stick: 196px; }
+.ltshell::before, .ltshell::after { content: ""; position: absolute; top: 0; bottom: 0; width: 40px; z-index: 3; pointer-events: none; opacity: 0; transition: opacity .2s; }
+.ltshell::after { right: 0; background: linear-gradient(to right, transparent, var(--band) 85%) top / 100% 38px no-repeat, linear-gradient(to right, transparent, var(--surface-1) 85%) 0 38px / 100% calc(100% - 38px) no-repeat; }
+.ltshell::before { left: var(--stick); background: linear-gradient(to left, transparent, var(--band) 85%) top / 100% 38px no-repeat, linear-gradient(to left, transparent, var(--surface-1) 85%) 0 38px / 100% calc(100% - 38px) no-repeat; }
+.ltshell.more-right::after, .ltshell.more-left::before { opacity: 1; }
+.ltarr { position: absolute; top: 9px; z-index: 4; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; padding-bottom: 2px;
+  border: 1px solid var(--text-secondary); border-radius: 50%; background: var(--band); color: var(--text-primary); font-size: 16px; line-height: 1; pointer-events: none; opacity: 0; transition: opacity .2s; }
+.ltarr.l { left: calc(var(--stick) + 6px); } .ltarr.r { right: 6px; }
+.ltshell.more-left .ltarr.l, .ltshell.more-right .ltarr.r { opacity: 1; }
 .ltshell.more-left table.lt .ref { box-shadow: 10px 0 8px -6px rgba(0,0,0,.55), 1px 0 0 var(--grid); }
 /* The analyses of a health group open under its card (full row); cards that follow fill the empty cells above. */
 #health { grid-auto-flow: row dense; }
@@ -424,6 +437,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 .hdetail[hidden] { display: none; }
 .hdetail .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; font-size: 16px; }
 .hdetail .bottom { margin-top: 10px; text-align: right; }
+.tblbottom { padding: 8px 12px 10px; text-align: right; } .tblbottom .gbtn { margin-left: 0; }
 .hdetail .gbtn { margin-left: 0; }
 .hcard.expanded { border-color: var(--series-1); }
 /* Text blocks are as large as the filter labels («Период»): 14px. Charts, badges and tooltips keep their own sizes. */
@@ -1556,6 +1570,8 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     var shell = el("div", { class: "ltshell" });
     var wrap = el("div", { class: "ltwrap" });
     shell.appendChild(wrap);
+    shell.appendChild(el("span", { class: "ltarr l", "aria-hidden": "true" }, "‹"));
+    shell.appendChild(el("span", { class: "ltarr r", "aria-hidden": "true" }, "›"));
     shell.scroller = wrap;
     var tb = el("table", { class: "lt" });
     var thead = el("thead"), hr = el("tr");
@@ -1636,6 +1652,12 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       box.appendChild(sum);
       var shell = buildLabTable(rows, dates), wrap = shell.scroller;
       box.appendChild(shell);
+      // «Свернуть» at the end of the table: closes the category and returns to its title
+      var bottom = el("div", { class: "tblbottom" });
+      var closeBtn = el("button", { type: "button", class: "gbtn" }, L("Свернуть ↑"));
+      closeBtn.addEventListener("click", function () { box.open = false; box.scrollIntoView({ behavior: "smooth", block: "nearest" }); });
+      bottom.appendChild(closeBtn);
+      box.appendChild(bottom);
       root.appendChild(box);
       // the newest dates are on the right: show them first
       var toEnd = function () { wrap.scrollLeft = wrap.scrollWidth; };
