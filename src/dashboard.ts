@@ -236,21 +236,21 @@ export function renderDashboard(data: DashboardData): string {
 .viz-root {
   color-scheme: light;
   --page: #f9f9f9; --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666;
-  --grid: #e7e7e7; --axis: #c2c2c2; --band: #efefef; --border: rgba(11,11,11,0.10);
+  --grid: #e7e7e7; --axis: #c2c2c2; --band: #efefef; --norm-fill: rgba(0,138,23,0.14); --norm-line: rgba(0,138,23,0.6); --border: rgba(11,11,11,0.10);
   --series-1: #257de0; --c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--c6:#008a17;--c7:#6a4ce2;--c8:#ec4647; --critical: #dc3c3d; --warning: #fbb315; --serious: #f18a59; --good-text: #006c10; --med: #00b894;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
     color-scheme: dark;
     --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
-    --grid: #303030; --axis: #474747; --band: #262626; --border: rgba(255,255,255,0.10);
+    --grid: #303030; --axis: #474747; --band: #262626; --norm-fill: rgba(83,197,86,0.16); --norm-line: rgba(83,197,86,0.65); --border: rgba(255,255,255,0.10);
     --series-1: #338ced; --good-text: #53c556; --med: #00a888; --c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23;--c7:#9887ef;--c8:#eb6263;
   }
 }
 :root[data-theme="dark"] .viz-root {
   color-scheme: dark;
   --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
-  --grid: #303030; --axis: #474747; --band: #262626; --border: rgba(255,255,255,0.10);
+  --grid: #303030; --axis: #474747; --band: #262626; --norm-fill: rgba(83,197,86,0.16); --norm-line: rgba(83,197,86,0.65); --border: rgba(255,255,255,0.10);
   --series-1: #338ced; --good-text: #53c556; --med: #00a888; --c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23;--c7:#9887ef;--c8:#eb6263;
 }
 * { box-sizing: border-box; }
@@ -281,7 +281,7 @@ h1 { font-size: 22px; margin: 0; } h2 { font-size: 17px; margin: 28px 0 10px; }
 .chart svg:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; border-radius: 4px; }
 .axis text, .tick { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
 .endlabel { fill: var(--text-primary); font-size: 12px; font-weight: 600; }
-.bandlabel { fill: var(--text-secondary); font-size: 10px; }
+.bandlabel { fill: var(--good-text); font-size: 10px; font-weight: 600; }
 .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.12); white-space: nowrap; display: none; z-index: 2; }
 .tip .v { font-size: 14px; font-weight: 700; } .tip .k { display: inline-block; width: 12px; height: 2px; background: var(--series-1); vertical-align: middle; margin-right: 6px; }
 .tip .k.out { background: var(--critical); }
@@ -1032,8 +1032,12 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     // reference band (latest printed range), recessive
     if (lo !== null || hi !== null) {
       var y0 = Y(hi !== null ? Math.min(hi, yMax) : yMax), y1 = Y(lo !== null ? Math.max(lo, yMin) : yMin);
-      root.appendChild(svg("rect", { x: m.l, y: y0, width: W - m.l - m.r, height: Math.max(0, y1 - y0), fill: "var(--band)" }));
-      if (y1 - y0 >= 16) root.appendChild(svg("text", { x: m.l + 4, y: y0 + 11, class: "bandlabel" }, "норма"));
+      root.appendChild(svg("rect", { x: m.l, y: y0, width: W - m.l - m.r, height: Math.max(0, y1 - y0), fill: "var(--norm-fill)" }));
+      // dashed lines on the printed limits (only real limits, not the edge of the chart)
+      [[hi, y0, hi !== null && hi <= yMax], [lo, y1, lo !== null && lo >= yMin]].forEach(function (b) {
+        if (b[2]) root.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: b[1], y2: b[1], stroke: "var(--norm-line)", "stroke-width": 1.5, "stroke-dasharray": "5 3" }));
+      });
+      if (y1 - y0 >= 16) root.appendChild(svg("text", { x: m.l + 4, y: y0 + 12, class: "bandlabel" }, "норма"));
     }
     // gridlines + y ticks
     var g = svg("g", { class: "axis" });
@@ -1250,10 +1254,10 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     var Y = function (v) { return m.t + (1 - (clamp(v) - yMin) / (yMax - yMin)) * (H - m.t - m.b); };
 
     var root = svg("svg", { viewBox: "0 0 " + W + " " + H, height: H, tabindex: "0", role: "img", "aria-label": "Общий график: " + list.map(function (x) { return x.s.name; }).join(", ") });
-    root.appendChild(svg("rect", { x: m.l, y: Y(1), width: W - m.l - m.r, height: Y(0) - Y(1), fill: "var(--band)" }));
+    root.appendChild(svg("rect", { x: m.l, y: Y(1), width: W - m.l - m.r, height: Y(0) - Y(1), fill: "var(--norm-fill)" }));
     var g = svg("g", { class: "axis" });
     [[1, "верхняя граница"], [0, "нижняя граница"]].forEach(function (r) {
-      g.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: Y(r[0]), y2: Y(r[0]), stroke: "var(--axis)", "stroke-width": 1 }));
+      g.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: Y(r[0]), y2: Y(r[0]), stroke: "var(--norm-line)", "stroke-width": 1.5, "stroke-dasharray": "5 3" }));
       g.appendChild(svg("text", { x: m.l - 8, y: Y(r[0]) + 4, "text-anchor": "end" }, r[1]));
     });
     g.appendChild(svg("text", { x: m.l - 8, y: Y(0.5) + 4, "text-anchor": "end" }, "норма"));
