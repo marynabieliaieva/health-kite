@@ -62,15 +62,22 @@ export function glareShare(data: Uint8Array | Buffer, width: number, height: num
   return means.filter((m) => m >= 250 && m - paper >= 15).length / means.length;
 }
 
+export type OcrVariant = "red" | "grey";
+
 /**
- * Greyscale, contrast-normalized copy of the (already rotated) page image for OCR,
- * upscaled when small. `scale` maps OCR pixel coordinates back to the page image.
+ * Single-channel copy of the (already rotated) page image for OCR, upscaled when small.
+ * `scale` maps OCR pixel coordinates back to the page image. Two variants:
+ *  - "red": pink and yellow highlighter marks (people mark values on paper forms) turn almost white,
+ *    black print stays black — 13 of 14 values read on a highlighted form instead of 4;
+ *  - "grey": plain luminance, which reads some unmarked scans a little better.
+ * No contrast stretching: it broke thin light print on scans.
  */
-export async function prepareForOcr(page: Buffer): Promise<{ image: Buffer; scale: number }> {
+export async function prepareForOcr(page: Buffer, variant: OcrVariant = "red"): Promise<{ image: Buffer; scale: number }> {
   const meta = await sharp(page).metadata();
   const w = meta.width ?? 0;
   const target = w > 0 && w < 2500 ? 2500 : w;
-  const pipeline = sharp(page).greyscale().normalize();
+  const flat = sharp(page).flatten({ background: "#ffffff" });
+  const pipeline = variant === "red" ? flat.extractChannel("red") : flat.greyscale();
   if (target !== w) pipeline.resize({ width: target });
   return { image: await pipeline.png().toBuffer(), scale: w > 0 ? w / target : 1 };
 }

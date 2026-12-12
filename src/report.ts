@@ -69,13 +69,13 @@ export async function renderReport(result: PipelineResult): Promise<string> {
   <td>${esc(r.ref_text)}</td>
   <td>${r.flag_printed === "high" ? "↑" : r.flag_printed === "low" ? "↓" : ""}</td>
   <td>${issues ? `<ul>${issues}</ul>` : ""}<div class="oks">${oks}</div>
-      ${crops[i] ? `<img src="${crops[i]}" alt="фрагмент фото">` : ""}</td>
+      ${crops[i] ? `${r.rowBoxEstimated ? `<div class="oks">⚠ место строки определено примерно (OCR её не прочитал) — сверьте с фото</div>` : ""}<img src="${crops[i]}" alt="фрагмент фото">` : ""}</td>
 </tr>`;
     })
     .join("\n");
 
   const docChecks = result.documentChecks.map((c) => `<li class="${c.level}">${esc(c.message)}</li>`).join("");
-  const data = result.rows.map(({ evidence, checks, rowBox, ...rest }) => rest);
+  const data = result.rows.map(({ evidence, checks, rowBox, rowBoxEstimated, ...rest }) => rest);
 
   return `<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><title>health-kite — проверка анализа</title>
@@ -115,7 +115,10 @@ document.getElementById("save").onclick = () => {
     out.push({ ...rows[i], value_text: edited, value: changed ? (Number.isFinite(num) ? num : null) : rows[i].value,
       edited_by_user: changed, confirmed_by_user: true });
   });
-  const blob = new Blob([JSON.stringify({ ...meta, confirmed_at: new Date().toISOString(), rows: out }, null, 2)], { type: "application/json" });
+  const payload = { ...meta, confirmed_at: new Date().toISOString(), rows: out };
+  // Inside the health-kite app the page saves straight into the database; opened as a plain file it downloads JSON.
+  if (window.HEALTH_KITE_SAVE) { window.HEALTH_KITE_SAVE(payload); return; }
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "confirmed.json"; a.click();
 };
 </script></body></html>`;

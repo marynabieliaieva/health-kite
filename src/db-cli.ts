@@ -13,13 +13,16 @@ import { ImportError, openStore, type Store } from "./store.js";
 
 const USAGE = `Команды (npm run db -- ...):
   import <confirmed.json ...> [--patient ID] [--date ДД.ММ.ГГГГ] [--force]   добавить подтверждённые данные
+  import-auto <out/документ.json ...> [...]                            предпросмотр: добавить только прошедшее все автопроверки, без проверки человеком
   patients                                                            список пациентов
+  profile    [--sex female|male] [--insurance 1234]                   пол и 4 последние цифры страховки (в сводке вместо имени)
   docs       [--patient ID]                                           документы пациента
   overview   [--patient ID]                                           все показатели, диагнозы, препараты
   series <показатель> [--patient ID]                                  динамика одного показателя (hgb, glucose, "Гемоглобин"...)
   dashboard  [--patient ID] [--out out/dashboard.html]                страница с графиками и хронологией
   review     [--patient ID]                                           общий обзор от Claude (нужен вход в Anthropic) → в базу и в сводку
   research   [--patient ID]                                           свежие исследования из PubMed по проблемам пациента (≤ 10) → в сводку
+  translations <файл.json> [--lang ru]                                 переводы цитат (цитата → текст) для блоков «Анамнез» и «Диагнозы»
   delete <docId>                                                      удалить документ из базы
 Общее: --db <путь к базе> (по умолчанию data/health-kite.db)`;
 
@@ -44,6 +47,7 @@ function patientId(store: Store): number {
 }
 
 function dashboardWithReview(store: Store, pid: number): DashboardData {
+  store.reindex(); // apply catalog improvements to already confirmed values
   const { hash, data } = buildReviewInput(store, pid);
   const r = store.latestReview<VerifiedReview>(pid);
   data.review = r ? { ...r, stale: r.data_hash !== hash } : null;
@@ -75,6 +79,30 @@ async function main(): Promise<void> {
           });
           const p = store.getPatient(r.patientId)!;
           console.log(`✓ ${file}: ${r.docType}, ${r.docDate}, записей: ${r.count} → пациент ${p.id}: ${p.full_name}${r.createdPatient ? " (новый)" : ""}, документ ${r.documentId}`);
+        }
+        break;
+      }
+      case "import-auto": {
+        // Preview without the human check: only rows/items that passed EVERY automatic check
+        // (status "confirmed" in the reading result out/<doc>.json). Marked as not confirmed by a person.
+        if (rest.length === 0) throw new ImportError("Укажите файл(ы) результата распознавания out/<документ>.json");
+        for (const file of rest) {
+          const r = JSON.parse(await readFile(file, "utf8"));
+          const opts = { patientId: flags.patient !== undefined ? Number(flags.patient) : undefined, date: flags.date as string | undefined, force: !!flags.force };
+          const base = { file: r.file, patient_name: r.patient_name, birth_date: r.birth_date, confirmed_at: null };
+          const total = (r.rows ?? r.items ?? []).length;
+          let res;
+          if (r.kind === "lab") {
+            const rows = r.rows.filter((x: { status: string }) => x.status === "confirmed");
+            if (!rows.length) { console.log(`– ${file}: нет строк, прошедших все проверки (из ${total})`); continue; }
+            res = store.importConfirmed({ ...base, lab_name: r.lab_name, sample_date: r.sample_date, rows }, opts);
+          } else {
+            const items = r.items.filter((x: { status: string }) => x.status === "confirmed");
+            if (!items.length) { console.log(`– ${file}: нет пунктов, прошедших все проверки (из ${total})`); continue; }
+            res = store.importConfirmed({ ...base, doc_type: r.classification.doc_type, document_date: r.document_date, institution: r.institution,
+              doctor_specialty: r.doctor_specialty, doctor_name: r.doctor_name, study_type: r.study_type, items }, opts);
+          }
+          console.log(`✓ ${file}: ${res.docType}, ${res.docDate}, добавлено ${res.count} из ${total} (без проверки человеком)`);
         }
         break;
       }
@@ -121,6 +149,18 @@ async function main(): Promise<void> {
         if (units.size > 1) console.log(`Внимание: разные единицы (${[...units].join(", ")}) — значения нельзя сравнивать напрямую.`);
         break;
       }
+      case "profile": {
+        // What the overview shows instead of the name: npm run db -- profile --sex female --insurance 1111
+        const pid = patientId(store);
+        const sex = flags.sex as string | undefined;
+        const ins = flags.insurance as string | undefined;
+        if (sex !== undefined && sex !== "female" && sex !== "male") throw new ImportError("--sex: female или male");
+        if (ins !== undefined && !/^\d{4}$/.test(ins)) throw new ImportError("--insurance: ровно 4 последние цифры страховки");
+        if (sex !== undefined || ins !== undefined) store.setProfile(pid, { sex: sex as "female" | "male" | undefined, insurance_last4: ins });
+        const p = store.getProfile(pid);
+        console.log(`Пациент ${pid}: пол ${p.sex === "female" ? "женский" : p.sex === "male" ? "мужской" : "не указан"}, страховка …${p.insurance_last4 ?? "не указана"}`);
+        break;
+      }
       case "dashboard": {
         const pid = patientId(store);
         const file = (flags.out as string) ?? "out/dashboard.html";
@@ -165,6 +205,11 @@ async function main(): Promise<void> {
         await mkdir(dirname(file), { recursive: true });
         await writeFile(file, renderDashboard(dashboardWithReview(store, pid)));
         console.log(`Найдено исследований: ${result.studies.length}. Сводка: ${file}`);
+        break;
+      }
+      case "translations": {
+        const map = JSON.parse(await readFile(rest[0], "utf8")) as Record<string, string>;
+        console.log(`Переводов сохранено: ${store.setTranslations((flags.lang as string) ?? "ru", map)}`);
         break;
       }
       case "delete": {

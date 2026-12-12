@@ -7,7 +7,7 @@ export interface ParsedNumber {
   canonical: string;
 }
 
-const NUM_RE = /^\s*(<=|>=|≤|≥|<|>)?\s*([+-]?\d[\d\s]*(?:[.,]\d+)?)\s*[*↑↓HLhl!]*\s*$/u;
+const NUM_RE = /^\s*(<=|>=|≤|≥|<|>)?\s*([+-]?\d[\d\s]*(?:[.,]\d+)?)\s*[*↑↓HLhl!]*\s*(?:\(\s*[<>+-]{1,3}\s*\))?\s*$/u;
 
 export function parseLabNumber(raw: string | null | undefined): ParsedNumber | null {
   if (!raw) return null;
@@ -40,7 +40,8 @@ export interface ParsedRange {
 export function parseRange(raw: string | null | undefined): ParsedRange | null {
   if (!raw) return null;
   const t = raw.replace(/ /g, " ").trim();
-  const two = /(-?\d+(?:[.,]\d+)?)\s*[-–—]\s*(-?\d+(?:[.,]\d+)?)/.exec(t);
+  // "4.0 - 9.0", "3,5–5,1", and "6,60 / 28,00" (some labs print ranges with a slash)
+  const two = /(-?\d+(?:[.,]\d+)?)\s*[-–—/]\s*(-?\d+(?:[.,]\d+)?)/.exec(t);
   if (two) {
     return { low: toNum(two[1]), high: toNum(two[2]) };
   }

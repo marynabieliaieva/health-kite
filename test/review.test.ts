@@ -103,6 +103,7 @@ describe("review storage and page", () => {
     data.review = { ...s.latestReview<typeof review>(1)!, stale: false };
     const html = renderDashboard(data);
     expect(html).toContain("Обзор: что видно по всем данным");
+    expect(html).toContain(`id="groupDlg"`); // big group chart opens from the health cards
     expect(html).not.toContain("Кратко <b>"); // goes in as data, rendered with textContent
 
     s.importConfirmed({ patient_name: "Іваненко Марія Петрівна", sample_date: "01.06.2026", rows: [{ analyte: "Глюкоза", value_text: "6,2", unit: "ммоль/л", ref_text: "3,3 - 5,5" }] });

@@ -58,6 +58,41 @@ describe("courses", () => {
   });
 });
 
+describe("drugs of one group replace each other", () => {
+  const mk = (date: string, quote: string, drug: string, doc: number) => ({ date, doc, who: null, section: "medication", quote, drug, dose: null });
+
+  it("ends metformin where sitagliptin starts, and splits the analyses into during / after", () => {
+    const courses = buildCourses([
+      mk("2023-02-17", "nově Glucophage XR 750mg 0-0-1", "Glucophage XR", 1),
+      mk("2024-09-23", "dia medikace - Glucophage XR 750mg 0-0-1", "Glucophage XR", 2),
+      mk("2025-02-03", "Recepty: MAYSIGLU 100MG TBL FLM 98 1-0-0", "MAYSIGLU", 3),
+      mk("2026-01-12", "Maysiglu/sitagliptin 100mg 1-0-0", "Maysiglu/sitagliptin", 4),
+    ]);
+    expect(courses.map((c) => c.id)).toEqual(["metformin", "sitagliptin"]); // one course per substance
+    expect(courses[0]).toMatchObject({ group: "glucose", end: "2025-02-03", replaced_by: { id: "sitagliptin", name: "Ситаглиптин" } });
+    expect(courses[1].end).toBeNull();
+    const [met] = beforeAfter(courses, [{ key: "hba1c|mmol/mol", analyte_id: "hba1c", points: [
+      { date: "2023-01-16", text: "49", out: "high" },
+      { date: "2025-01-27", text: "46,9", out: "high" },
+      { date: "2026-03-10", text: "48", out: "high" },
+    ] }]);
+    expect(met.before?.text).toBe("49");
+    expect(met.during.map((p) => p.text)).toEqual(["46,9"]);
+    expect(met.after_end.map((p) => p.text)).toEqual(["48"]);
+  });
+
+  it("brands of one substance stay one course; a drug prescribed again after the newer one does not end", () => {
+    const courses = buildCourses([
+      mk("2023-11-20", "ROSUCARD 10MG TBL FLM 84 0-0-1", "ROSUCARD", 1),
+      mk("2026-01-12", "Pregabalin 75mg 2-0-3, Sorvasta 1mg 1-0-0", "Sorvasta", 2),
+      mk("2025-01-01", "Vigantol 4 gtt/den", "Vigantol", 3),
+      mk("2025-02-01", "Caltrate 500/1000mg 1-0-0", "Caltrate", 4),
+    ]);
+    expect(courses.find((c) => c.id === "statin")!.events).toHaveLength(2);
+    expect(courses.every((c) => c.end === null)).toBe(true); // vitamin D and calcium are different groups
+  });
+});
+
 describe("medications in the dashboard and the review", () => {
   it("links prescriptions from conclusions to the lab series", () => {
     const s = openStore(":memory:");

@@ -21,7 +21,7 @@ const RowSchema = z.object({
   page: z.number().int().describe("1-based page number"),
 });
 
-const ExtractionSchema = z.object({
+export const ExtractionSchema = z.object({
   patient_name: z.string().nullable().describe("Patient full name exactly as printed; used only to check that all documents belong to one person"),
   birth_date: z.string().nullable().describe("Patient birth date as printed, or null"),
   lab_name: z.string().nullable(),

@@ -5,6 +5,7 @@ import { basename, extname, join } from "node:path";
 import { processDocument, QualityError, UnsupportedDocumentError, type PipelineOptions } from "./pipeline.js";
 import { renderReport } from "./report.js";
 import { renderConclusionReport } from "./report-conclusion.js";
+import { loadExtraction } from "./file-extraction.js";
 
 const TYPES: Record<string, PipelineOptions["docType"]> = {
   lab: "lab_results",
@@ -12,7 +13,7 @@ const TYPES: Record<string, PipelineOptions["docType"]> = {
   imaging: "imaging_report",
 };
 const USAGE =
-  "Использование: health-kite <документ.pdf | стр1.jpg [стр2.jpg ...]> [--out папка] [--passes 2] [--force] [--type lab|conclusion|imaging]";
+  "Использование: health-kite <документ.pdf | стр1.jpg [стр2.jpg ...]> [--out папка] [--passes 2] [--force] [--type lab|conclusion|imaging] [--extraction чтение.json]";
 
 const args = process.argv.slice(2);
 const files: string[] = [];
@@ -20,6 +21,7 @@ let out = "out";
 let passes = 2;
 let force = false;
 let docType: PipelineOptions["docType"];
+let extractionFile: string | undefined;
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "--out") out = args[++i];
@@ -31,7 +33,8 @@ for (let i = 0; i < args.length; i++) {
       console.error(USAGE);
       process.exit(2);
     }
-  } else files.push(a);
+  } else if (a === "--extraction") extractionFile = args[++i];
+  else files.push(a);
 }
 if (files.length === 0) {
   console.error(USAGE);
@@ -39,7 +42,8 @@ if (files.length === 0) {
 }
 
 try {
-  const result = await processDocument(files, { passes, force, docType });
+  const fromFile = extractionFile ? await loadExtraction(extractionFile, docType) : {};
+  const result = await processDocument(files, { passes, force, docType, ...fromFile });
   await mkdir(out, { recursive: true });
   const stem = basename(files[0], extname(files[0]));
   const { pageImages, ...json } = result;

@@ -21,6 +21,30 @@ function filled() {
   return s;
 }
 
+describe("one row per analyte in the table", () => {
+  it("joins a value printed without a unit, a cut unit and a diacritic-only name difference", () => {
+    const s = openStore(":memory:");
+    const base = { patient_name: "Test Pacientka", birth_date: "02.03.1960", lab_name: "Lab" };
+    s.importConfirmed({ ...base, sample_date: "16.01.2023", rows: [
+      { analyte: "B_HbA1c", value_text: "49", unit: "mmol/m", ref_text: "20,00/ 42,00" },
+      { analyte: "B_Neutrofily", value_text: "0,558", unit: "1", ref_text: "0,45/ 0,70" },
+      { analyte: "B_Neutrofily #", value_text: "4,3", unit: "10^9/l", ref_text: "2,00/ 7,00" },
+      { analyte: "S_Sodik", value_text: "141", unit: "mmol/l", ref_text: "137,00/ 145,00" },
+    ] });
+    s.importConfirmed({ ...base, sample_date: "18.06.2024", rows: [{ analyte: "B-NEU-ABS", value_text: "4,40", unit: null, ref_text: null }] });
+    s.importConfirmed({ ...base, sample_date: "27.01.2025", rows: [
+      { analyte: "B_HbA1c", value_text: "46,9", unit: "mmol/mol", ref_text: "20-42" },
+      { analyte: "S_Sodík", value_text: "145", unit: "mmol/l", ref_text: null },
+    ] });
+    const d = buildDashboardData(s, 1);
+    expect(d.series.filter((x) => x.analyte_id === "hba1c")).toHaveLength(1);
+    const neut = d.series.filter((x) => x.analyte_id === "neut_pct");
+    expect(neut).toHaveLength(2); // fraction and absolute count stay apart
+    expect(neut.find((x) => x.name === "B_Neutrofily #")!.points.map((p) => p.value)).toEqual([4.3, 4.4]);
+    expect(d.series.filter((x) => /sod/i.test(x.name))).toHaveLength(1);
+  });
+});
+
 describe("dashboard data", () => {
   it("builds one series per analyte and unit, with out-of-range flags", () => {
     const s = filled();

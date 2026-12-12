@@ -91,7 +91,7 @@ export function buildReviewInput(store: Store, patientId: number, today = new Da
     if (!d) docs.set(i.doc, (d = { doc: i.doc, date: i.date, type: i.docType, who: i.who, items: [] }));
     d.items.push({ section: i.section, quote: i.quote, icd10: i.icd10, drug: i.drug, dose: i.dose });
   }
-  const birth = /(\d{4})/.exec(data.patient.birth_date ?? "");
+  const birth = /(\d{4})/.exec(store.getPatient(patientId)?.birth_date ?? "");
   const medications: ReviewInput["medications"] = data.courses.map((c) => ({
     name: c.name,
     prescriptions: c.events.map((e) => ({ date: e.date, dose: e.dose, doc: e.doc })),

@@ -19,6 +19,13 @@ CREATE TABLE IF NOT EXISTS patients (
   created_at  TEXT NOT NULL
 );
 
+-- What the overview may show instead of the name: sex and the last 4 digits of the insurance number.
+CREATE TABLE IF NOT EXISTS patient_profile (
+  patient_id      INTEGER PRIMARY KEY REFERENCES patients(id) ON DELETE CASCADE,
+  sex             TEXT CHECK (sex IN ('female', 'male')),
+  insurance_last4 TEXT CHECK (insurance_last4 GLOB '[0-9][0-9][0-9][0-9]')
+);
+
 CREATE TABLE IF NOT EXISTS documents (
   id               INTEGER PRIMARY KEY,
   patient_id       INTEGER NOT NULL REFERENCES patients(id),
@@ -82,6 +89,14 @@ CREATE TABLE IF NOT EXISTS research (
   created_at  TEXT NOT NULL,
   data_hash   TEXT NOT NULL,
   body        TEXT NOT NULL               -- studies found on PubMed, JSON
+);
+
+-- Russian text for quotes written in another language (the quote itself stays the source of truth)
+CREATE TABLE IF NOT EXISTS translations (
+  lang        TEXT NOT NULL,
+  quote       TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  PRIMARY KEY (lang, quote)
 );
 `;
 
@@ -210,6 +225,8 @@ export interface ItemRow {
   doc_date: string;
   doc_type: string;
   doctor_specialty: string | null;
+  doctor_name: string | null;
+  institution: string | null;
   study_type: string | null;
   section: string;
   quote: string;
@@ -255,6 +272,19 @@ export class Store {
 
   getPatient(id: number): Patient | null {
     return (this.db.prepare("SELECT id, full_name, birth_date FROM patients WHERE id = ?").get(id) as unknown as Patient) ?? null;
+  }
+
+  getProfile(patientId: number): { sex: "female" | "male" | null; insurance_last4: string | null } {
+    const r = this.db.prepare("SELECT sex, insurance_last4 FROM patient_profile WHERE patient_id = ?").get(patientId) as
+      | { sex: "female" | "male" | null; insurance_last4: string | null }
+      | undefined;
+    return { sex: r?.sex ?? null, insurance_last4: r?.insurance_last4 ?? null };
+  }
+
+  setProfile(patientId: number, p: { sex?: "female" | "male" | null; insurance_last4?: string | null }): void {
+    const cur = this.getProfile(patientId);
+    this.db.prepare("INSERT OR REPLACE INTO patient_profile(patient_id, sex, insurance_last4) VALUES (?, ?, ?)")
+      .run(patientId, p.sex !== undefined ? p.sex : cur.sex, p.insurance_last4 !== undefined ? p.insurance_last4 : cur.insurance_last4);
   }
 
   private resolvePatient(name: string | null, birth: string | null, opts: ImportOptions): { id: number; created: boolean } {
@@ -341,7 +371,7 @@ export class Store {
         // value_text is the source of truth (the user may have corrected it); everything else is derived again here.
         const num = parseLabNumber(r.value_text);
         const range = parseRange(r.ref_text);
-        ins.run(docId, r.analyte, findAnalyte(r.analyte)?.id ?? null, num?.value ?? null, r.value_text, num?.comparator ?? null,
+        ins.run(docId, r.analyte, findAnalyte(r.analyte, r.unit)?.id ?? null, num?.value ?? null, r.value_text, num?.comparator ?? null,
           r.unit ?? null, normalizeUnit(r.unit), r.ref_text ?? null, range?.low ?? null, range?.high ?? null,
           r.flag_printed ?? null, r.edited_by_user ? 1 : 0);
       }
@@ -369,16 +399,48 @@ export class Store {
     });
   }
 
+  /**
+   * Recomputes catalog ids and normalized units of stored lab values with the current catalog
+   * (it grows: new languages, aliases, units). The confirmed values themselves are not touched.
+   * Returns how many rows changed.
+   */
+  reindex(): number {
+    const rows = this.db.prepare("SELECT id, analyte, unit, analyte_id, unit_norm FROM lab_values").all() as {
+      id: number; analyte: string; unit: string | null; analyte_id: string | null; unit_norm: string | null;
+    }[];
+    const upd = this.db.prepare("UPDATE lab_values SET analyte_id = ?, unit_norm = ? WHERE id = ?");
+    let changed = 0;
+    this.tx(() => {
+      for (const r of rows) {
+        const id = findAnalyte(r.analyte, r.unit)?.id ?? null;
+        const unit = normalizeUnit(r.unit);
+        if (id !== r.analyte_id || unit !== r.unit_norm) {
+          upd.run(id, unit, r.id);
+          changed++;
+        }
+      }
+    });
+    return changed;
+  }
+
+  /** What a person confirmed in one document: lab rows (name + value) and conclusion quotes. */
+  confirmedContent(id: number): { rows: { analyte: string; value_text: string }[]; quotes: string[] } {
+    return {
+      rows: this.db.prepare("SELECT analyte, value_text FROM lab_values WHERE document_id = ?").all(id) as { analyte: string; value_text: string }[],
+      quotes: (this.db.prepare("SELECT quote FROM conclusion_items WHERE document_id = ?").all(id) as { quote: string }[]).map((r) => r.quote),
+    };
+  }
+
   deleteDocument(id: number): boolean {
     return this.db.prepare("DELETE FROM documents WHERE id = ?").run(id).changes > 0;
   }
 
   // ----- queries for the overall picture -----
 
-  listDocuments(patientId: number): { id: number; doc_type: string; doc_date: string; institution: string | null; doctor_specialty: string | null; study_type: string | null; count: number }[] {
+  listDocuments(patientId: number): { id: number; doc_type: string; doc_date: string; institution: string | null; doctor_specialty: string | null; study_type: string | null; confirmed_at: string | null; count: number }[] {
     return this.db
       .prepare(
-        `SELECT d.id, d.doc_type, d.doc_date, d.institution, d.doctor_specialty, d.study_type,
+        `SELECT d.id, d.doc_type, d.doc_date, d.institution, d.doctor_specialty, d.study_type, d.confirmed_at,
                 (SELECT COUNT(*) FROM lab_values v WHERE v.document_id = d.id) + (SELECT COUNT(*) FROM conclusion_items c WHERE c.document_id = d.id) AS count
          FROM documents d WHERE d.patient_id = ? ORDER BY d.doc_date, d.id`,
       )
@@ -463,12 +525,29 @@ export class Store {
       .all(patientId) as never;
   }
 
+  /** Saves translations of quotes (quote → text) for a language; an existing one is replaced. Returns how many. */
+  setTranslations(lang: string, map: Record<string, string>): number {
+    const ins = this.db.prepare("INSERT OR REPLACE INTO translations(lang, quote, text) VALUES (?, ?, ?)");
+    let n = 0;
+    this.tx(() => {
+      for (const [q, t] of Object.entries(map)) {
+        if (q.trim() && t.trim()) { ins.run(lang, q, t); n++; }
+      }
+    });
+    return n;
+  }
+
+  translations(lang: string): Record<string, string> {
+    const rows = this.db.prepare("SELECT quote, text FROM translations WHERE lang = ?").all(lang) as { quote: string; text: string }[];
+    return Object.fromEntries(rows.map((r) => [r.quote, r.text]));
+  }
+
   /** Statements from conclusions, optionally of some sections only, in date order. */
   items(patientId: number, sections?: string[]): ItemRow[] {
     const filter = sections?.length ? `AND c.section IN (${sections.map(() => "?").join(",")})` : "";
     return this.db
       .prepare(
-        `SELECT d.doc_date, d.doc_type, d.doctor_specialty, d.study_type, c.section, c.quote, c.icd10, c.drug, c.dose, d.id AS document_id
+        `SELECT d.doc_date, d.doc_type, d.doctor_specialty, d.doctor_name, d.institution, d.study_type, c.section, c.quote, c.icd10, c.drug, c.dose, d.id AS document_id
          FROM conclusion_items c JOIN documents d ON d.id = c.document_id
          WHERE d.patient_id = ? ${filter} ORDER BY d.doc_date, d.id, c.id`,
       )
