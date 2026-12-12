@@ -649,8 +649,9 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     root.appendChild(el("div", { class: "caution", style: "margin:0 0 10px" },
       "Полоса — время приёма по выпискам: от первого назначения до замены другим препаратом той же группы (серая черта) или до конца данных. Когда приём реально начался и закончился, выписки точно не говорят. Совпадение по времени — не доказательство, что изменение вызвано препаратом. Обсуждайте с врачом."));
 
-    // newest first: the drug started last is on top (DATA.courses itself stays oldest-first for the end/replacement logic)
-    var newestFirst = DATA.courses.slice().reverse().sort(function (a, b) { return b.events[0].date.localeCompare(a.events[0].date); });
+    // newest first: the drug with the most recent prescription is on top (then the later start) (DATA.courses itself stays oldest-first for the end/replacement logic)
+    var lastOf = function (c) { return c.events[c.events.length - 1].date; };
+    var newestFirst = DATA.courses.slice().reverse().sort(function (a, b) { return lastOf(b).localeCompare(lastOf(a)) || b.events[0].date.localeCompare(a.events[0].date); });
     // every drug with each analyte it is meant to affect, newest first
     var auto = el("div", { class: "pairs" });
     var nAuto = 0;
