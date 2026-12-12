@@ -408,6 +408,8 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 .legend .lsw { flex: none; } .legend .lflag { margin-left: auto; font-size: 11px; color: var(--text-secondary); }
 @media (max-width: 760px) { .gbody { flex-direction: column; } .legend { width: 100%; max-height: 30vh; } }
 .tip .row { display: flex; gap: 6px; align-items: baseline; } .tip .sw { display: inline-block; width: 12px; height: 3px; border-radius: 2px; }
+/* Text blocks are as large as the filter labels («Период»): 14px. Charts, badges and tooltips keep their own sizes. */
+.note, .caution, .ev, .timeline .sec, .history .role, .history li .d, .panel .about, .study .src, .study a, .ba, .hcard li, details, .card .meta, .hcard .role { font-size: 14px; }
 </style></head>
 <body><div class="viz-root">
 <h1 id="title"></h1>
