@@ -211,7 +211,7 @@ export function buildDashboardData(store: Store, patientId: number): DashboardDa
     history: (() => {
       const rows = store.items(patientId, ["anamnesis", "diagnosis"]);
       const ru = store.translations("ru");
-      return { anamnesis: historyGroups(rows, "anamnesis", ru), diagnoses: historyGroups(rows, "diagnosis", ru) };
+      return { anamnesis: historyGroups(rows, "anamnesis", ru), diagnoses: historyGroups(rows, "diagnosis", ru, true) };
     })(),
   };
 }
@@ -826,11 +826,11 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   var HTXT = {
     ru: { anamnesis: "Анамнез", diagnoses: "Диагнозы", noDoctor: "Врач не указан в документе",
       noteA: "Из заключений врачей, по врачам; повторы показаны один раз с датой последнего документа. Это пересказ записей, не оценка.",
-      noteD: "Только то, что записал врач в заключении, с указанием врача. Коды МКБ-10 — как напечатаны в документе.",
+      noteD: "Только то, что записал врач в заключении. Повторы убраны: каждый диагноз показан один раз, по первой записи — с врачом и датой, когда он был записан впервые. Коды МКБ-10 — как напечатаны.",
       none: "В подтверждённых заключениях нет записей." },
     cs: { anamnesis: "Anamnéza", diagnoses: "Diagnózy", noDoctor: "Lékař v dokumentu neuveden",
       noteA: "Z lékařských zpráv, podle lékařů; opakované záznamy jsou uvedeny jednou s datem posledního dokumentu. Text je opis originálu.",
-      noteD: "Pouze to, co lékař zapsal ve zprávě, s uvedením lékaře. Kódy MKN-10 jsou uvedeny tak, jak jsou v dokumentu.",
+      noteD: "Pouze to, co lékař zapsal ve zprávě. Opakování jsou odstraněna: každá diagnóza je uvedena jednou, podle prvního zápisu — s lékařem a datem, kdy byla poprvé zapsána. Kódy MKN-10 jsou uvedeny tak, jak jsou v dokumentu.",
       none: "V potvrzených zprávách nejsou žádné záznamy." }
   };
   function langSwitch(title, hasCs) {
