@@ -72,6 +72,8 @@ export interface VerifiedRow {
   evidence: TextToken[];
   /** Where the row is on the page image (from OCR); used for zoomed re-reading and crops. */
   rowBox: Bbox | null;
+  /** rowBox was not read by OCR but estimated from the neighbouring rows: a crop is shown with a warning. */
+  rowBoxEstimated?: boolean;
   /** Value from a zoomed re-read of this row, when it differs from value_text. Never applied automatically. */
   suggested_value: string | null;
   checks: Check[];

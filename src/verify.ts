@@ -153,6 +153,49 @@ export function locateRow(row: ExtractedRow, evidence: Evidence, valueTokens: Te
   };
 }
 
+/**
+ * OCR sometimes reads the top rows of a page badly (dark edge, fold): such a row has no box and so no crop.
+ * Rows come in document order, so the place is estimated from the nearest located rows on the same page
+ * (between two of them, or beyond the last/first one with the same row pitch). Marked as an estimate.
+ */
+export function estimateMissingBoxes(rows: VerifiedRow[], maxGap = 4): void {
+  const cy = (b: Bbox) => (b.y0 + b.y1) / 2;
+  // A box shared by two rows ("Vápník" matched onto the "Vápník ionizovaný" line) is not a reliable anchor.
+  const unique = (j: number) => rows.filter((o) => o.page === rows[j].page && o.rowBox && Math.abs(cy(o.rowBox) - cy(rows[j].rowBox!)) < 6).length === 1;
+  const located = (r: VerifiedRow, j: number) => !!rows[j] && rows[j].page === r.page && !!rows[j].rowBox && !rows[j].rowBoxEstimated && unique(j);
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.rowBox) continue;
+    let p = i - 1;
+    while (p >= 0 && i - p < maxGap && !located(r, p)) p--;
+    let n = i + 1;
+    while (n < rows.length && n - i < maxGap && !located(r, n)) n++;
+    const hasP = p >= 0 && located(r, p);
+    const hasN = n < rows.length && located(r, n);
+    let y: number | null = null;
+    let anchors: Bbox[] = [];
+    if (hasP && hasN) {
+      const a = rows[p].rowBox!, b = rows[n].rowBox!;
+      y = cy(a) + ((cy(b) - cy(a)) * (i - p)) / (n - p);
+      anchors = [a, b];
+    } else if (hasP || hasN) {
+      const near = hasP ? p : n;
+      const dir = hasP ? -1 : 1;
+      let q = near + dir;
+      while (q >= 0 && q < rows.length && Math.abs(q - near) < maxGap + 2 && !located(r, q)) q += dir;
+      if (!(q >= 0 && q < rows.length && located(r, q))) continue;
+      const pitch = (cy(rows[near].rowBox!) - cy(rows[q].rowBox!)) / (near - q);
+      if (!(pitch > 0)) continue;
+      y = cy(rows[near].rowBox!) + (i - near) * pitch;
+      anchors = [rows[near].rowBox!];
+    }
+    if (y === null) continue;
+    const h = anchors.reduce((t, b) => t + (b.y1 - b.y0), 0) / anchors.length;
+    r.rowBox = { x0: Math.min(...anchors.map((b) => b.x0)), x1: Math.max(...anchors.map((b) => b.x1)), y0: y - h / 2, y1: y + h / 2 };
+    r.rowBoxEstimated = true;
+  }
+}
+
 export function groundRow(row: ExtractedRow, evidence: Evidence): Grounding {
   const checks: Check[] = [];
   const src = evidence.source === "ocr" ? "OCR" : "тексте PDF";
@@ -426,6 +469,7 @@ export function verify(passes: Extraction[], evidence: Evidence): { rows: Verifi
       status: !hasError && !hasWarn && grounded ? "confirmed" : "needs_review",
     };
   });
+  estimateMissingBoxes(rows);
   const docChecks = documentChecks(rows);
   // A failed document-level check casts doubt on every row it covers.
   if (docChecks.some((c) => c.id === "differential-sum" && c.level === "error")) {

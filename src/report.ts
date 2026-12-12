@@ -69,13 +69,13 @@ export async function renderReport(result: PipelineResult): Promise<string> {
   <td>${esc(r.ref_text)}</td>
   <td>${r.flag_printed === "high" ? "↑" : r.flag_printed === "low" ? "↓" : ""}</td>
   <td>${issues ? `<ul>${issues}</ul>` : ""}<div class="oks">${oks}</div>
-      ${crops[i] ? `<img src="${crops[i]}" alt="фрагмент фото">` : ""}</td>
+      ${crops[i] ? `${r.rowBoxEstimated ? `<div class="oks">⚠ место строки определено примерно (OCR её не прочитал) — сверьте с фото</div>` : ""}<img src="${crops[i]}" alt="фрагмент фото">` : ""}</td>
 </tr>`;
     })
     .join("\n");
 
   const docChecks = result.documentChecks.map((c) => `<li class="${c.level}">${esc(c.message)}</li>`).join("");
-  const data = result.rows.map(({ evidence, checks, rowBox, ...rest }) => rest);
+  const data = result.rows.map(({ evidence, checks, rowBox, rowBoxEstimated, ...rest }) => rest);
 
   return `<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><title>health-kite — проверка анализа</title>
