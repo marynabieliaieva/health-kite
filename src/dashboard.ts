@@ -359,7 +359,8 @@ table.lt td.empty { color: var(--axis); text-align: center; }
 table.lt tbody tr:hover td { background: var(--band); }
 @media (max-width: 1100px) { table.lt { font-size: 15px; } table.lt th, table.lt td { padding: 10px 8px; } } 
 .hcard.open { cursor: pointer; transition: border-color .15s; } .hcard.open:hover, .hcard.open:focus-visible { border-color: var(--series-1); outline: none; }
-.hcard .more { margin-top: 10px; }
+#health .hcard { display: flex; flex-direction: column; }
+#health .hcard .more { margin-top: auto; padding-top: 10px; }
 .hcard .more span { display: inline-block; background: var(--series-1); color: #fff; font-size: 13px; font-weight: 600; padding: 7px 14px; border-radius: 8px; transition: filter .15s, transform .15s; }
 .hcard.open:hover .more span, .hcard.open:focus-visible .more span { filter: brightness(1.15); transform: translateY(1px); }
 .hcard .more .chartlink { color: var(--text-secondary); }
