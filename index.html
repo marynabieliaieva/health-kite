@@ -20,13 +20,16 @@ button.eye { background:var(--surface); border-color:var(--border); font-size:18
 button.eye[aria-pressed=true] { border-color:var(--accent); }
 .error { padding:10px 14px; border-radius:8px; background:#3b1f1f; color:#ff8a8a; }
 </style></head><body><main>
-<h1>Пациенты</h1>
-<div class="muted">По номеру. Сводка каждого пациента зашифрована и открывается паролем.</div>
-<div class="list"><a class="pat" href="p/1263/"><span class="num">№ 1263</span><span class="muted">🔒 вход</span></a><a class="pat" href="p/4186/"><span class="num">№ 4186</span><span class="muted">🔒 вход</span></a></div>
-<p class="muted" style="font-size:13px;margin-top:24px">Обновлено 12.12.2026, 11:49</p>
-</main><div id="hk-zoom" style="position:fixed;right:8px;top:8px;z-index:9999;display:flex;gap:6px;font:14px system-ui,sans-serif">
-<button type="button" data-z="-1" aria-label="Мельче" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A−</button>
-<button type="button" data-z="1" aria-label="Крупнее" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A+</button>
+<h1 data-cs="Pacienti">Пациенты</h1>
+<div class="muted" data-cs="Podle čísla. Přehled každého pacienta je zašifrován a otevírá se heslem.">По номеру. Сводка каждого пациента зашифрована и открывается паролем.</div>
+<div class="list"><a class="pat" href="p/1263/"><span class="num">№ 1263</span><span class="muted" data-cs="🔒 vstup">🔒 вход</span></a><a class="pat" href="p/4186/"><span class="num">№ 4186</span><span class="muted" data-cs="🔒 vstup">🔒 вход</span></a><a class="pat" href="p/4401/"><span class="num">№ 4401</span><span class="muted" data-cs="🔒 vstup">🔒 вход</span></a></div>
+<p class="muted" style="font-size:13px;margin-top:24px"><span data-cs="Aktualizováno">Обновлено</span> 12.12.2026, 12:50</p>
+</main><div id="hk-lang" style="position:fixed;left:8px;top:8px;z-index:9999;display:flex;gap:0;font:13px system-ui,sans-serif">
+<button type="button" data-l="ru" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px 0 0 999px;padding:3px 10px;font:inherit;cursor:pointer">Русский</button>
+<button type="button" data-l="cs" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-left:0;border-radius:0 999px 999px 0;padding:3px 10px;font:inherit;cursor:pointer">Čeština</button>
+</div><div id="hk-zoom" style="position:fixed;right:8px;top:8px;z-index:9999;display:flex;gap:6px;font:14px system-ui,sans-serif">
+<button type="button" data-z="-1" aria-label="Мельче" data-cs-aria="Menší" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A−</button>
+<button type="button" data-z="1" aria-label="Крупнее" data-cs-aria="Větší" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A+</button>
 </div>
 <script>
 (function () {
@@ -88,4 +91,18 @@ button.eye[aria-pressed=true] { border-color:var(--accent); }
     };
   });
 })();
-</script></body></html>
+</script><script>(function () {
+  var cs = false; try { cs = localStorage.getItem("health-kite-lang") === "cs"; } catch (e) {}
+  if (cs) {
+    document.documentElement.lang = "cs";
+    document.querySelectorAll("[data-cs]").forEach(function (e) { e.textContent = e.getAttribute("data-cs"); });
+    document.querySelectorAll("[data-cs-ph]").forEach(function (e) { e.setAttribute("placeholder", e.getAttribute("data-cs-ph")); });
+    document.querySelectorAll("[data-cs-aria]").forEach(function (e) { e.setAttribute("aria-label", e.getAttribute("data-cs-aria")); });
+    document.title = document.documentElement.getAttribute("data-cs-title") || document.title;
+  }
+  var sw = document.getElementById("hk-lang");
+  if (sw) sw.querySelectorAll("button").forEach(function (b) {
+    if ((b.dataset.l === "cs") === cs) b.style.background = "#333";
+    b.onclick = function () { try { localStorage.setItem("health-kite-lang", b.dataset.l); } catch (e) {} location.reload(); };
+  });
+})();</script></body></html>
