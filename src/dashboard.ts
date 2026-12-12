@@ -906,10 +906,6 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
         c.appendChild(ul);
         var more = el("div", { class: "more" });
         more.appendChild(el("span", null, "Анализы группы в таблице ↓"));
-        var chart = el("a", { href: "#", class: "chartlink" }, "общий график");
-        chart.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); openGroup(p); });
-        more.appendChild(document.createTextNode(" · "));
-        more.appendChild(chart);
         c.appendChild(more);
         c.addEventListener("click", function () { goToTable(p); });
         c.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goToTable(p); } });
