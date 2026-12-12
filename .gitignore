@@ -10,3 +10,5 @@ data/
 *.db-shm
 # Tesseract language data, downloaded on first run
 *.traineddata
+# encrypted backups of the patients data: keep them in a PRIVATE place, never in this public repo
+*.hkbak

@@ -14,6 +14,7 @@
     "db": "tsx src/db-cli.ts",
     "demo": "tsx scripts/demo.ts",
     "app": "tsx src/app.ts",
+    "backup": "tsx src/backup-cli.ts",
     "dev": "tsx watch src/app.ts --patients data/patients.json --port 4177 --no-open",
     "rework": "tsx src/rework.ts",
     "password": "tsx src/set-password.ts",
