@@ -28,8 +28,15 @@ describe("Czech lab forms", () => {
       ["S_Bilirubin", "bili_total"], ["S_Kys.močová", "uric"], ["P_D-dimer", "ddimer"], ["B_Neutr.segment", "neut_pct"],
       ["B_Lymf.abs.poc.", "lymph_pct"], ["S,P_T4-volný", "ft4"], ["S,P_Železo", "iron"], ["Stř.obj.erytr.", "mcv"],
       ["S_CHOL/HDL", "chol_hdl"], ["S,P_Alkal.fosfataza", "alp"], ["AMH (Access)", "amh"], ["Krea", "creat"],
+      // nephrology reports: names that contain "kreatinin" or "hemoglobin" but are something else
+      ["Glyk.hemoglobin A1c", "hba1c"], ["Kreatinkinasa", "ck"], ["MDRD ( krea, urea, alb )", "egfr"], ["CKD - EPI 2009", "egfr"],
+      ["Index albumin/kreatinin (ACR)", "acr"], ["Index M-TP / kreatinin (PCR)", "pcr"], ["Albumin (MAU)", "u_alb"],
+      ["Saturace Fe", "tsat"], ["Saturace transf.-výp", "tsat"], ["Celková vaz.kap.železa", "tibc"], ["C-reaktivní protein", "crp"],
+      ["q. Aterogenní index plazmy-AIP", "aip"], ["S_NT-proBNP", "ntprobnp"], ["LD", "ld"], ["Kreatinin", "creat"], ["Hemoglobin [HGB]", "hgb"],
     ];
     for (const [name, id] of cases) expect(findAnalyte(name)?.id, name).toBe(id);
+    // urine sediment count is not the blood count
+    expect(findAnalyte("Erytrocyty", "počet/µl")).toBeNull();
     expect(normalizeUnit("µkat/l")).toBe("ukat/l");
     expect(normalizeUnit("mg FEU/L")).toBe("mgfeu/l");
   });

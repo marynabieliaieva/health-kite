@@ -7,7 +7,7 @@ import type { ResearchResult } from "./research.js";
 import { beforeAfter, buildCourses, type BeforeAfter, type MedCourse } from "./medications.js";
 import { categorize } from "./categories.js";
 import { ANALYTES, normalizeUnit } from "./analytes.js";
-import { computeIndices, doctorDiagnoses, historyGroups, summarizePanels, type HistoryGroup, type PanelSummary } from "./panels.js";
+import { computeIndices, currentMedications, doctorDiagnoses, historyGroups, summarizePanels, vitalsFromItems, type HistoryGroup, type MedsNow, type PanelSummary, type VitalRow } from "./panels.js";
 
 export interface DashPoint {
   date: string;
@@ -22,6 +22,8 @@ export interface DashPoint {
   lab: string | null;
   /** The value as printed, when it was shown in another form ("0,132" printed as a fraction with "%"). */
   printed?: string;
+  /** The same note in Czech. */
+  printed_cs?: string;
 }
 
 const fmtNum = (v: number) => String(Math.round(v * 1000) / 1000).replace(".", ",");
@@ -74,12 +76,20 @@ export interface DashboardData {
   computed: DashSeries[];
   /** Related analytes grouped, each with a plain summary of what is out of range. */
   panels: PanelSummary[];
+  /** Czech versions of the summaries and section titles (the «Čeština» switch). */
+  cs: { panels: PanelSummary[]; categories: { id: string; title: string; keys: string[] }[] };
   /** Usual lab-report sections for the table of all results. */
   categories: { id: string; title: string; keys: string[] }[];
   /** Diagnoses and conclusions from doctors, newest first. */
   diagnoses: { date: string; text: string; who: string | null; icd10: string | null }[];
   /** Anamnesis and diagnoses from the doctors' conclusions, grouped by doctor. */
   history: { anamnesis: HistoryGroup[]; diagnoses: HistoryGroup[] };
+  /** Every document of the patient by number: what it is, where and when (shown instead of «документ №N»). */
+  docs: Record<number, { date: string; type: string; spec: string | null; inst: string | null }>;
+  /** What the patient takes now: the drugs of the latest medication list, with doses. */
+  meds_now: MedsNow;
+  /** Blood pressure, pulse, height, weight and BMI from the examinations, newest first. */
+  vitals: VitalRow[];
   /** Every drug × analyte pair: last value before the first prescription and values after it. */
   links: BeforeAfter[];
   /** Latest saved review; `stale` = the data changed after it was written. */
@@ -99,6 +109,9 @@ function outOfRange(v: number | null, cmp: string | null, lo: number | null, hi:
 /** Full years on `today` (ISO) from a birth date as printed: "7.4.1981", "07.04.1981" or "1981-04-07". */
 export function ageOn(birth: string | null, today: string): number | null {
   if (!birth) return null;
+  // Only the year is known: the age is approximate (may be one year more than the real one).
+  const yearOnly = /^\s*(\d{4})\s*$/.exec(birth);
+  if (yearOnly) return +today.slice(0, 4) - +yearOnly[1];
   const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(birth);
   const d = m ? null : /(\d{1,2})[./](\d{1,2})[./](\d{4})/.exec(birth);
   const [y, mo, da] = m ? [+m[1], +m[2], +m[3]] : d ? [+d[3], +d[2], +d[1]] : [NaN, NaN, NaN];
@@ -116,7 +129,16 @@ export function yearsWord(n: number): string {
  * "Пациентка № 1111, 44 года" — the overview never shows the name. The number is the last 4 digits
  * of the insurance number: the patient's number in this app.
  */
-export function patientLabel(p: DashboardData["patient"]): string {
+/** "44 let" / "41 let" / "1 rok" / "2 roky". */
+export function yearsWordCs(n: number): string {
+  return `${n} ${n === 1 ? "rok" : n >= 2 && n <= 4 ? "roky" : "let"}`;
+}
+
+export function patientLabel(p: DashboardData["patient"], lang: "ru" | "cs" = "ru"): string {
+  if (lang === "cs") {
+    const who = p.sex === "female" ? "Pacientka" : p.sex === "male" ? "Pacient" : "Pacient(ka)";
+    return `${who}${p.insurance_last4 ? ` č. ${p.insurance_last4}` : ""}${p.age === null ? "" : `, ${yearsWordCs(p.age)}`}`;
+  }
   const who = p.sex === "female" ? "Пациентка" : p.sex === "male" ? "Пациент" : "Пациент(ка)";
   return `${who}${p.insurance_last4 ? ` № ${p.insurance_last4}` : ""}${p.age === null ? "" : `, ${yearsWord(p.age)}`}`;
 }
@@ -165,6 +187,7 @@ export function buildDashboardData(store: Store, patientId: number): DashboardDa
         ref: `${lo !== null ? fmtNum(lo) : ""} - ${hi !== null ? fmtNum(hi) : ""}`,
         out: outOfRange(value, v.comparator, lo, hi), doc: v.document_id, lab: v.institution,
         printed: `в бланке ${v.value_text}${v.ref_text ? ` (норма ${v.ref_text})` : ""} — доля, пересчитано в %`,
+        printed_cs: `ve zprávě ${v.value_text}${v.ref_text ? ` (norma ${v.ref_text})` : ""} — podíl, přepočteno na %`,
       });
       continue;
     }
@@ -207,7 +230,11 @@ export function buildDashboardData(store: Store, patientId: number): DashboardDa
     computed,
     panels: summarizePanels(series, computed),
     categories: categorize(series),
+    cs: { panels: summarizePanels(series, computed, "cs"), categories: categorize(series, "cs") },
     diagnoses: doctorDiagnoses(items),
+    docs: Object.fromEntries(store.listDocuments(patientId).map((d) => [d.id, { date: d.doc_date, type: d.doc_type, spec: d.study_type ?? d.doctor_specialty, inst: d.institution }])),
+    meds_now: currentMedications(items),
+    vitals: vitalsFromItems(items),
     history: (() => {
       const rows = store.items(patientId, ["anamnesis", "diagnosis"]);
       const ru = store.translations("ru");
@@ -221,7 +248,7 @@ const esc = (s: unknown) =>
 
 export function renderDashboard(data: DashboardData): string {
   // "<" is escaped so "</script>" inside a quote cannot end the data block; U+2028/2029 break old JS parsers.
-  const json = JSON.stringify({ ...data, patient_label: patientLabel(data.patient) })
+  const json = JSON.stringify({ ...data, patient_label: patientLabel(data.patient), patient_label_cs: patientLabel(data.patient, "cs") })
     .replace(/</g, "\\u003c")
     .split(String.fromCharCode(0x2028)).join(" ")
     .split(String.fromCharCode(0x2029)).join(" ");
@@ -289,7 +316,8 @@ details { margin-top: 6px; font-size: 12px; } summary { cursor: pointer; color: 
 table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
 .note { color: var(--text-secondary); font-size: 12px; margin-top: 4px; }
 .timeline .doc { padding: 10px 0; border-bottom: 1px solid var(--grid); } .timeline .doc:last-child { border-bottom: 0; }
-.timeline .when { font-weight: 600; } .timeline .sec { color: var(--text-secondary); font-size: 12px; margin-top: 6px; }
+.timeline .when { font-weight: 600; }
+.timeline details.doc { font-size: 14px; margin-top: 0; } .timeline details.doc > summary.when { font-size: 15px; color: var(--text-primary); } .timeline .sec { color: var(--text-secondary); font-size: 12px; margin-top: 6px; }
 .timeline ul { margin: 2px 0 0; padding-left: 18px; }
 .empty { color: var(--text-secondary); padding: 20px 0; }
 .foot { color: var(--text-secondary); font-size: 12px; margin-top: 28px; }
@@ -385,15 +413,16 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 <h1 id="title"></h1>
 <div class="sub" id="subtitle"></div>
 <div class="filters">
-  <label for="period" class="muted">Период</label>
+  <label for="period" class="muted" data-t>Период</label>
   <select id="period">
-    <option value="0">Всё время</option>
-    <option value="12">Последний год</option>
-    <option value="36">Последние 3 года</option>
-    <option value="60">Последние 5 лет</option>
+    <option value="0" data-t>Всё время</option>
+    <option value="12" data-t>Последний год</option>
+    <option value="36" data-t>Последние 3 года</option>
+    <option value="60" data-t>Последние 5 лет</option>
   </select>
   <span id="range" class="muted"></span>
-  <button id="theme" type="button">Тема</button>
+  <button id="theme" type="button" data-t>Тема</button>
+  <span class="langsw" id="glang"></span>
 </div>
 <div class="stale" id="unconfirmed" hidden></div>
 <h2 id="anamnesis-title">Анамнез</h2>
@@ -402,29 +431,35 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 <h2 id="diagnoses-title">Диагнозы</h2>
 <div class="note" style="margin:-4px 0 10px" id="diagnoses-note"></div>
 <div class="history" id="diagnoses"></div>
-<h2>Состояние здоровья: что не так</h2>
-<div class="note" style="margin:-4px 0 10px">Сводка цифр из подтверждённых анализов по группам связанных показателей и диагнозы из выписок. Это не диагноз: что это значит, объяснит врач (или обзор Claude ниже).</div>
+<h2 data-t>Актуальные схемы препаратов</h2>
+<div class="note" style="margin:-4px 0 10px" id="meds-now-note"></div>
+<div class="review" id="meds-now"></div>
+<h2 data-t>Давление, рост / вес, ИМТ</h2>
+<div class="note" style="margin:-4px 0 10px" id="vitals-note"></div>
+<div class="review" id="vitals"></div>
+<h2 data-t>Состояние здоровья: что не так</h2>
+<div class="note" style="margin:-4px 0 10px" data-t>Сводка цифр из подтверждённых анализов по группам связанных показателей и диагнозы из выписок. Это не диагноз: что это значит, объяснит врач (или обзор Claude ниже).</div>
 <div class="health" id="health"></div>
-<h2>Вне нормы в последних анализах</h2>
+<h2 data-t>Вне нормы в последних анализах</h2>
 <div class="alerts" id="alerts"></div>
-<h2 id="lab-table">Все анализы по категориям</h2>
-<div class="note" style="margin:-4px 0 10px">Каждая строка — показатель, столбцы — даты по возрастанию (свежие справа; таблицу можно листать вбок). ▲▼ — вне нормы бланка; нажмите на категорию, чтобы раскрыть или свернуть.</div>
+<h2 id="lab-table" data-t>Все анализы по категориям</h2>
+<div class="note" style="margin:-4px 0 10px" data-t>Каждая строка — показатель, столбцы — даты по возрастанию (свежие справа; таблицу можно листать вбок). ▲▼ — вне нормы бланка; нажмите на категорию, чтобы раскрыть или свернуть.</div>
 <div class="cats" id="catnav"></div>
 <div id="labtable"></div>
-<h2>Обзор: что видно по всем данным</h2>
+<h2 data-t>Обзор: что видно по всем данным</h2>
 <div class="review" id="review"></div>
-<h2>Препараты и показатели</h2>
+<h2 data-t>Препараты и показатели</h2>
 <div class="review meds" id="meds"></div>
-<h2>Группы связанных показателей</h2>
+<h2 data-t>История приема препаратов</h2>
+<div class="review" id="med-history"></div>
+<h2 data-t>Группы связанных показателей</h2>
 <div id="panels"></div>
-<h2>Остальные показатели</h2>
-<div class="note" style="margin:-4px 0 10px">График — только у показателей, измеренных хотя бы дважды. Измеренные один раз — в таблице ниже; со вторым измерением показатель появится здесь.</div>
+<h2 data-t>Остальные показатели</h2>
+<div class="note" style="margin:-4px 0 10px" data-t>График — только у показателей, измеренных хотя бы дважды. Измеренные один раз — только в таблице «Все анализы по категориям» выше; со вторым измерением показатель появится здесь.</div>
 <div class="grid" id="charts"></div>
-<h2 id="single-title">Измерены один раз</h2>
-<div class="review" id="single"></div>
-<h2>Заключения и исследования</h2>
+<h2 data-t>Заключения и исследования</h2>
 <div class="timeline" id="timeline"></div>
-<h2>Свежие исследования по проблемам пациента</h2>
+<h2 data-t>Свежие исследования по проблемам пациента</h2>
 <div class="review" id="research"></div>
 <dialog class="group" id="groupDlg" aria-labelledby="groupTitle">
   <div class="top"><h3 id="groupTitle"></h3><button class="x" type="button" id="groupClose" aria-label="Закрыть">✕</button></div>
@@ -432,7 +467,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   <div class="gbody"><div class="legend" id="groupLegend"></div><div class="chart" id="groupChart"></div></div>
   <div class="note" id="groupNote"></div>
 </dialog>
-<div class="foot">Построено по подтверждённым данным health-kite. Нормы — те, что напечатаны в бланках лабораторий. Это обзор для разговора с врачом, а не диагноз.</div>
+<div class="foot" data-t>Построено по подтверждённым данным health-kite. Нормы — те, что напечатаны в бланках лабораторий. Это обзор для разговора с врачом, а не диагноз.</div>
 </div>
 <script id="data" type="application/json">${json}</script>
 <script>
@@ -440,10 +475,55 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   "use strict";
   var DATA = JSON.parse(document.getElementById("data").textContent);
   var NS = "http://www.w3.org/2000/svg";
+  // ---------- language: Russian (default) / Czech; the choice is remembered on this device ----------
+  var LANG = "ru";
+  try { if (localStorage.getItem("health-kite-lang") === "cs") LANG = "cs"; } catch (e) {}
+  var CS = {"Период":"Období","Всё время":"Celé období","Последний год":"Poslední rok","Последние 3 года":"Poslední 3 roky","Последние 5 лет":"Posledních 5 let","Тема":"Motiv","Состояние здоровья: что не так":"Zdravotní stav: co není v pořádku","Сводка цифр из подтверждённых анализов по группам связанных показателей и диагнозы из выписок. Это не диагноз: что это значит, объяснит врач (или обзор Claude ниже).":"Souhrn čísel z potvrzených rozborů podle skupin souvisejících ukazatelů a diagnózy z lékařských zpráv. Není to diagnóza: co to znamená, vysvětlí lékař (nebo přehled od Claude níže).","Вне нормы в последних анализах":"Mimo normu v posledních rozborech","Все анализы по категориям":"Všechny rozbory podle kategorií","Каждая строка — показатель, столбцы — даты по возрастанию (свежие справа; таблицу можно листать вбок). ▲▼ — вне нормы бланка; нажмите на категорию, чтобы раскрыть или свернуть.":"Každý řádek je ukazatel, sloupce jsou data vzestupně (nejnovější vpravo; tabulku lze posouvat do strany). ▲▼ — mimo normu z laboratorní zprávy; kliknutím na kategorii ji rozbalíte nebo sbalíte.","Обзор: что видно по всем данным":"Přehled: co je vidět ze všech dat","Препараты и показатели":"Léky a ukazatele","Группы связанных показателей":"Skupiny souvisejících ukazatelů","Остальные показатели":"Ostatní ukazatele","График — только у показателей, измеренных хотя бы дважды. Измеренные один раз — только в таблице «Все анализы по категориям» выше; со вторым измерением показатель появится здесь.":"Graf mají jen ukazatele změřené alespoň dvakrát. Ty změřené jednou jsou jen v tabulce „Všechny rozbory podle kategorií“ výše; po druhém měření se ukazatel objeví zde.","Заключения и исследования":"Závěry a vyšetření","Свежие исследования по проблемам пациента":"Nové studie k problémům pacienta","Построено по подтверждённым данным health-kite. Нормы — те, что напечатаны в бланках лабораторий. Это обзор для разговора с врачом, а не диагноз.":"Sestaveno z potvrzených dat health-kite. Normy jsou ty, které jsou vytištěny v laboratorních zprávách. Je to přehled pro rozhovor s lékařem, nikoli diagnóza.","Закрыть":"Zavřít","health-kite — сводка анализов":"health-kite — přehled rozborů","Диагнозы":"Diagnózy","Заключение":"Závěr","Препараты":"Léky","Рекомендации":"Doporučení","Данные осмотра / исследования":"Nálezy z vyšetření","Жалобы":"Obtíže","Анамнез":"Anamnéza","Заключение врача":"Lékařská zpráva","Исследование":"Vyšetření","▲ выше нормы":"▲ nad normou","▼ ниже нормы":"▼ pod normou","▲ выше":"▲ nad","▼ ниже":"▼ pod","выше нормы":"nad normou","ниже нормы":"pod normou","Данные обезличены: без имени и даты рождения · сводка построена ":"Data jsou anonymizována: bez jména a data narození · přehled vytvořen ","Предпросмотр: {0} из {1} документов добавлены только по автоматическим проверкам, без вашей проверки в отчёте. В них вошли лишь значения, прошедшие все проверки; остальные ждут ручной сверки.":"Náhled: {0} z {1} dokumentů bylo přidáno jen na základě automatických kontrol, bez vaší kontroly ve zprávě. Zahrnuty jsou pouze hodnoty, které prošly všemi kontrolami; ostatní čekají na ruční ověření.","Только анализы за последний год (с {0}): последнее измерение показателя вне нормы бланка.":"Pouze rozbory za poslední rok (od {0}): poslední měření ukazatele je mimo normu z laboratorní zprávy.","За последний год все последние измерения в пределах норм, напечатанных в бланках.":"Za poslední rok jsou všechna poslední měření v mezích norem vytištěných v laboratorních zprávách.","норма ":"norma "," норма ":" norma ","Пока нет показателей, измеренных дважды.":"Zatím nejsou žádné ukazatele změřené dvakrát.","Нет анализов за выбранный период.":"Žádné rozbory ve zvoleném období.","Подборка ещё не составлена. Запустите: npm run db -- research":"Výběr ještě nebyl sestaven. Spusťte: npm run db -- research","После подборки в базу добавились данные — список проблем мог измениться. Обновить: npm run db -- research":"Po sestavení výběru přibyla v databázi data — seznam problémů se mohl změnit. Aktualizovat: npm run db -- research","Подходящих свежих исследований не нашлось.":"Nebyly nalezeny žádné vhodné nové studie.","Подобрано {0} в PubMed (Национальная медицинская библиотека США): систематические обзоры, метаанализы, рандомизированные исследования и клинические рекомендации за последние 3 года. Пересказ — {1} по аннотации. В PubMed отправлялись только медицинские термины: {2}. Исследования описывают группы людей, а не вас лично — обсуждайте с врачом.":"Vybráno {0} v PubMed (Národní lékařská knihovna USA): systematické přehledy, metaanalýzy, randomizované studie a klinická doporučení za poslední 3 roky. Převyprávění — {1} podle abstraktu. Do PubMed byly odeslány pouze lékařské termíny: {2}. Studie popisují skupiny lidí, nikoli vás osobně — probírejte je s lékařem.","Приём ":"Užívání "," · дальше ":" · poté ","До назначения: ":"Před nasazením: ","анализов нет":"žádné rozbory","Во время приёма: ":"Během užívání: ","После замены":"Po výměně"," на ":" za ","анализов ещё нет":"zatím žádné rozbory","Этот показатель обычно не связывают с этим препаратом — пара выбрана вручную.":"Tento ukazatel se s tímto lékem obvykle nespojuje — dvojice byla vybrána ručně.","В подтверждённых выписках нет назначенных препаратов.":"V potvrzených zprávách nejsou žádné předepsané léky.","Полоса — время приёма по выпискам: от первого назначения до замены другим препаратом той же группы (серая черта) или до конца данных. Когда приём реально начался и закончился, выписки точно не говорят. Совпадение по времени — не доказательство, что изменение вызвано препаратом. Обсуждайте с врачом.":"Pruh je doba užívání podle zpráv: od prvního předepsání do výměny jiným lékem stejné skupiny (šedá čárka) nebo do konce dat. Kdy užívání skutečně začalo a skončilo, zprávy přesně neuvádějí. Časová shoda není důkaz, že změnu způsobil lék. Probírejte s lékařem.","Препарат и его анализы":"Lék a jeho rozbory","Другая пара":"Jiná dvojice","Препарат":"Lék","Показатель":"Ukazatel","— выберите показатель —":"— vyberte ukazatel —","обычно связан с препаратом":"obvykle spojeno s lékem","другие показатели":"další ukazatele","Сравнить":"Porovnat","с показателем":"s ukazatelem"," · связанные показатели: ":" · související ukazatele: "," · связанных показателей в базе нет":" · související ukazatele v databázi nejsou","документ №":"dokument č. ","● обсудить с врачом в ближайшее время":"● probrat s lékařem v nejbližší době","▲ обратить внимание":"▲ věnovat pozornost","○ к сведению":"○ pro informaci","Обзор ещё не составлен. Запустите: npm run db -- review":"Přehled ještě nebyl sestaven. Spusťte: npm run db -- review","После этого обзора в базу добавились или изменились данные — обзор мог устареть. Обновить: npm run db -- review":"Po vytvoření tohoto přehledu přibyla nebo se změnila data v databázi — přehled mohl zastarat. Aktualizovat: npm run db -- review","Чего не хватает для выводов":"Co chybí pro závěry","Отброшенные выводы без подтверждения в данных ({0})":"Zamítnuté závěry bez potvrzení v datech ({0})","Составлено {0} ({1}) по подтверждённым данным. Модель видела год рождения, но не имя. Это наблюдения и вопросы для врача, а не диагноз и не назначение лечения.":"Vytvořeno {0} ({1}) z potvrzených dat. Model viděl rok narození, ale ne jméno. Jsou to postřehy a otázky pro lékaře, nikoli diagnóza ani předpis léčby.","✓ ссылки и числа проверены":"✓ odkazy a čísla ověřeny","⚠ проверьте: есть замечания":"⚠ zkontrolujte: jsou připomínky","✕ не подтверждено":"✕ nepotvrzeno","Вопрос врачу: ":"Otázka pro lékaře: ","Текст обзора и подборки написан по-русски (его составляет модель); переведён только интерфейс.":"Text přehledu a výběru studií je napsán rusky (sestavuje ho model); přeloženo je pouze rozhraní.","посчитано программой":"spočítal program","измерений: ":"měření: "," · последнее ":" · poslední ","Нечисловые результаты — только в таблице.":"Nečíselné výsledky jsou jen v tabulce.","Нормы в разных бланках различаются; закрашена норма последнего анализа.":"Normy se v různých zprávách liší; vybarvena je norma posledního rozboru.","есть отклонения":"jsou odchylky","в норме":"v normě","нет данных":"žádná data",": показать анализы группы в таблице":": zobrazit rozbory skupiny v tabulce","Анализы группы в таблице ↓":"Rozbory skupiny v tabulce ↓","Общий график":"Společný graf","Значение":"Hodnota","Норма":"Norma","Дата":"Datum","Документ":"Dokument","Таблица значений":"Tabulka hodnot","с ":"od "," · по ":" · do ","(заменён на ":"(nahrazen "," по ":" do "," — продолжается по последней выписке":" — pokračuje podle poslední zprávy"," измерений, последнее ":" měření, poslední ","норма":"norma"," — конец приёма":" — konec užívání",", дальше ":", poté "," — общий график":" — společný graf","Показать все":"Zobrazit vše","Скрыть все":"Skrýt vše","Только вне нормы":"Jen mimo normu","Анализы":"Laboratorní výsledky","История приема препаратов":"Historie užívání léků","Препаратов: {0} — нажмите, чтобы раскрыть":"Léků: {0} — kliknutím rozbalíte","Актуальные схемы препаратов":"Aktuální schémata léků","Давление, рост / вес, ИМТ":"Tlak, výška / váha, BMI","В подтверждённых документах нет списка препаратов.":"V potvrzených dokumentech není seznam léků.","По последнему списку препаратов в документах — от {0} ({1}). Это то, что записал врач, а не подтверждённый приём. Схема 1-0-0 — таблеток утром, днём и вечером.":"Podle posledního seznamu léků v dokumentech — ze dne {0} ({1}). Je to to, co zapsal lékař, ne potvrzené užívání. Schéma 1-0-0 znamená tablety ráno, v poledne a večer.","Доза / схема":"Dávka / schéma","Впервые в записях":"Poprvé v záznamech","Последняя запись":"Poslední záznam","Источник":"Zdroj","раньше: ":"dříve: ","Доза":"Dávka","Были в прошлых записях, в последнем списке нет ({0})":"Byly v dřívějších záznamech, v posledním seznamu nejsou ({0})","Давление, мм рт. ст.":"Tlak, mmHg","Пульс, уд/мин":"Puls, tepů/min","Рост, см":"Výška, cm","Вес, кг":"Váha, kg","ИМТ":"BMI","В подтверждённых осмотрах нет давления, роста и веса.":"V potvrzených vyšetřeních není tlak, výška ani váha.","От новых к старым, за всё время. Значения взяты из текста осмотров в документах. * — в этом осмотре не напечатано: ИМТ посчитан программой (вес / рост²), рост взят из ближайшего осмотра.":"Od nejnovějších po nejstarší, za celou dobu. Hodnoty jsou převzaty z textu vyšetření v dokumentech. * — v tomto vyšetření není uvedeno: BMI spočítal program (váha / výška²), výška je z nejbližšího vyšetření.","Левотироксин":"Levotyroxin","Тиамазол":"Thiamazol","Метформин":"Metformin","Ситаглиптин":"Sitagliptin","Статин":"Statin","Препарат железа":"Přípravek železa","Витамин D":"Vitamin D","Витамин B12":"Vitamin B12","Кальций":"Vápník","Магний":"Hořčík","клинические рекомендации":"klinická doporučení","метаанализ":"metaanalýza","систематический обзор":"systematický přehled","рандомизированное исследование":"randomizovaná studie","Скрыть с графика":"Skrýt z grafu","Показать на графике":"Zobrazit v grafu","Шкала общая для всех: серая полоса — норма бланка (низ — нижняя граница, верх — верхняя). У каждого значения своя норма из его бланка, поэтому разные единицы можно сравнивать. Наведите на линию — всплывёт, что это за анализ, и настоящие числа за эту дату. Клик по показателю в списке слева — показать или скрыть; ▲▼ — бывал вне нормы.":"Stupnice je společná pro všechny: pruh je norma z laboratorní zprávy (dole spodní hranice, nahoře horní). Každá hodnota má vlastní normu ze své zprávy, proto lze porovnávat různé jednotky. Najeďte na čáru — zobrazí se, o jaký rozbor jde, a skutečná čísla k danému datu. Kliknutím na ukazatel v seznamu vlevo ho zobrazíte nebo skryjete; ▲▼ — byl někdy mimo normu.","Без нормы в бланке, поэтому не на общем графике: {0} — смотрите их отдельные графики в группе.":"Bez normy ve zprávě, proto ne na společném grafu: {0} — viz jejich samostatné grafy ve skupině.","Выберите показатели в списке слева или нажмите «Показать все».":"Vyberte ukazatele v seznamu vlevo nebo klikněte na „Zobrazit vše“.","Общий график: ":"Společný graf: ","верхняя граница":"horní hranice","нижняя граница":"dolní hranice","выше нормы ▲":"nad normou ▲","ниже нормы ▼":"pod normou ▼","всего анализов":"celkem rozborů","показателей: ":"ukazatelů: "," · дат: ":" · dat: "," · вне нормы в последнем анализе: ":" · mimo normu v posledním rozboru: ","Нет заключений за выбранный период.":"Žádné závěry ve zvoleném období."," · МКБ-10 ":" · MKN-10 ","Общий холестерин / HDL":"Celkový cholesterol / HDL","non-HDL (общий − HDL)":"non-HDL (celkový − HDL)","Триглицериды / HDL":"Triglyceridy / HDL","Индекс атерогенности плазмы log(TG/HDL)":"Aterogenní index plazmy log(TG/HDL)","NLR — нейтрофилы / лимфоциты":"NLR — neutrofily / lymfocyty"};
+  /** The Czech text for a Russian one (the Russian text itself is the key); unknown text stays as it is. */
+  function L(ru) { return LANG === "cs" && ru !== undefined && ru !== null && CS[ru] !== undefined ? CS[ru] : ru; }
+  /** L() with {0}, {1}… filled in. */
+  function LF(ru) { var s = L(ru); for (var i = 1; i < arguments.length; i++) s = s.split("{" + (i - 1) + "}").join(arguments[i]); return s; }
+  function labOf(p) { return p.lab ? L(p.lab) : p.lab; }
+  function pr(p) { return LANG === "cs" && p.printed_cs ? p.printed_cs : p.printed; }
+  function panelsL() { return LANG === "cs" ? DATA.cs.panels : DATA.panels; }
+  function categoriesL() { return LANG === "cs" ? DATA.cs.categories : DATA.categories; }
+  /** Static texts of the page: marked with data-t, the Russian original is kept in data-ru. */
+  function applyStatic() {
+    document.documentElement.setAttribute("lang", LANG === "cs" ? "cs" : "ru");
+    document.title = L("health-kite — сводка анализов");
+    document.querySelectorAll("[data-t]").forEach(function (e) {
+      if (e.getAttribute("data-ru") === null) e.setAttribute("data-ru", e.textContent);
+      e.textContent = L(e.getAttribute("data-ru"));
+    });
+    document.getElementById("groupClose").setAttribute("aria-label", L("Закрыть"));
+    var g = document.getElementById("glang");
+    g.replaceChildren();
+    [["ru", "Русский"], ["cs", "Čeština"]].forEach(function (l) {
+      var b = el("button", { type: "button", class: LANG === l[0] ? "on" : "", "aria-pressed": LANG === l[0] ? "true" : "false" }, l[1]);
+      b.addEventListener("click", function () { setLang(l[0]); });
+      g.appendChild(b);
+    });
+  }
+  function setLang(l) {
+    if (l === LANG) return;
+    LANG = l;
+    try { localStorage.setItem("health-kite-lang", l); } catch (e) {}
+    render();
+  }
   var SECTION = { diagnosis: "Диагнозы", conclusion: "Заключение", medication: "Препараты", recommendation: "Рекомендации",
     finding: "Данные осмотра / исследования", complaint: "Жалобы", anamnesis: "Анамнез" };
   var SECTION_ORDER = ["conclusion", "diagnosis", "medication", "recommendation", "finding", "complaint", "anamnesis"];
-  var DOC_TYPE = { doctor_conclusion: "Заключение врача", imaging_report: "Исследование" };
+  var DOC_TYPE = { doctor_conclusion: "Заключение врача", imaging_report: "Исследование", lab_results: "Анализы" };
+  /** The source document in words: "Заключение врача: Nefrologické vyšetření · Affidea Nefromed s.r.o., Nefrologie · 26.11.2026" (the date is left out when it stands next to it). */
+  function docRef(id, noDate) {
+    var d = DATA.docs && DATA.docs[id];
+    if (!d) return L("документ №") + id;
+    var out = L(DOC_TYPE[d.type] || d.type) + (d.spec ? ": " + d.spec : "");
+    if (d.inst) out += " · " + d.inst;
+    return noDate ? out : out + " · " + fmtDate(d.date);
+  }
+  /** Where a value comes from: the document, or "calculated by the program" for an index. */
+  function srcOf(p) { return p.lab === "посчитано программой" ? L(p.lab) : docRef(p.doc, true); }
 
   function el(tag, attrs, text) {
     var e = document.createElement(tag);
@@ -465,7 +545,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     return "—";
   }
   function t(iso) { return Date.parse(iso + "T00:00:00Z"); }
-  function outLabel(o) { return o === "high" ? "▲ выше нормы" : o === "low" ? "▼ ниже нормы" : ""; }
+  function outLabel(o) { return o === "high" ? L("▲ выше нормы") : o === "low" ? L("▼ ниже нормы") : ""; }
   function niceTicks(min, max, count) {
     var span = max - min || Math.abs(max) || 1;
     var step = Math.pow(10, Math.floor(Math.log10(span / count)));
@@ -490,6 +570,9 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   }
 
   function render() {
+    applyStatic();
+    // drug names are Russian class names: keep the original and show the Czech one in Czech mode
+    DATA.courses.forEach(function (c) { if (c.name_ru === undefined) c.name_ru = c.name; c.name = L(c.name_ru); });
     var from = cutoff();
     var inRange = function (d) { return !from || d >= from; };
     IN_RANGE = inRange;
@@ -497,15 +580,15 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       return { key: s.key, analyte_id: s.analyte_id, name: s.name, unit: s.unit, points: s.points.filter(function (p) { return inRange(p.date); }) };
     }).filter(function (s) { return s.points.length > 0; });
     var computed = DATA.computed.map(function (s) {
-      return { key: s.key, analyte_id: s.analyte_id, name: s.name, unit: s.unit, computed: true, points: s.points.filter(function (p) { return inRange(p.date); }) };
+      return { key: s.key, analyte_id: s.analyte_id, name: L(s.name), unit: s.unit, computed: true, points: s.points.filter(function (p) { return inRange(p.date); }) };
     }).filter(function (s) { return s.points.length > 0; });
     var inPanel = {};
-    DATA.panels.forEach(function (p) { p.keys.forEach(function (k) { inPanel[k] = p.id; }); });
+    panelsL().forEach(function (p) { p.keys.forEach(function (k) { inPanel[k] = p.id; }); });
     var items = DATA.items.filter(function (i) { return inRange(i.date); });
 
-    document.getElementById("title").textContent = DATA.patient_label;
+    document.getElementById("title").textContent = LANG === "cs" ? DATA.patient_label_cs : DATA.patient_label;
     document.getElementById("subtitle").textContent =
-      "Данные обезличены: без имени и даты рождения · сводка построена " + fmtDate(DATA.generated_at.slice(0, 10));
+      L("Данные обезличены: без имени и даты рождения · сводка построена ") + fmtDate(DATA.generated_at.slice(0, 10));
 
     var dates = series.flatMap(function (s) { return s.points.map(function (p) { return p.date; }); })
       .concat(items.map(function (i) { return i.date; })).sort();
@@ -519,7 +602,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     var unc = document.getElementById("unconfirmed");
     if (DATA.unconfirmed_documents) {
       unc.hidden = false;
-      unc.textContent = "Предпросмотр: " + DATA.unconfirmed_documents + " из " + DATA.documents + " документов добавлены только по автоматическим проверкам, без вашей проверки в отчёте. В них вошли лишь значения, прошедшие все проверки; остальные ждут ручной сверки.";
+      unc.textContent = LF("Предпросмотр: {0} из {1} документов добавлены только по автоматическим проверкам, без вашей проверки в отчёте. В них вошли лишь значения, прошедшие все проверки; остальные ждут ручной сверки.", DATA.unconfirmed_documents, DATA.documents);
     }
 
     // the dates of the data, next to the period filter
@@ -528,17 +611,17 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     // alerts
     var alerts = document.getElementById("alerts");
     alerts.replaceChildren();
-    alerts.appendChild(el("div", { class: "note", style: "margin:0 0 6px" }, "Только анализы за последний год (с " + fmtDate(yearAgoIso) + "): последнее измерение показателя вне нормы бланка."));
-    if (!latestOut.length) alerts.appendChild(el("div", { class: "muted" }, "За последний год все последние измерения в пределах норм, напечатанных в бланках."));
+    alerts.appendChild(el("div", { class: "note", style: "margin:0 0 6px" }, LF("Только анализы за последний год (с {0}): последнее измерение показателя вне нормы бланка.", fmtDate(yearAgoIso))));
+    if (!latestOut.length) alerts.appendChild(el("div", { class: "muted" }, L("За последний год все последние измерения в пределах норм, напечатанных в бланках.")));
     else {
       var ul = el("ul");
       latestOut.forEach(function (s) {
         var p = s.points[s.points.length - 1];
         var li = el("li");
-        li.appendChild(el("span", { class: "badge" }, p.out === "high" ? "▲ выше" : "▼ ниже"));
+        li.appendChild(el("span", { class: "badge" }, p.out === "high" ? L("▲ выше") : L("▼ ниже")));
         li.appendChild(el("b", null, s.name));
         li.appendChild(el("span", null, p.text + " " + (s.unit || "")));
-        li.appendChild(el("span", { class: "muted" }, "норма " + fmtRange(p.lo, p.hi) + " · " + fmtDate(p.date)));
+        li.appendChild(el("span", { class: "muted" }, L("норма ") + fmtRange(p.lo, p.hi) + " · " + fmtDate(p.date)));
         ul.appendChild(li);
       });
       alerts.appendChild(ul);
@@ -559,14 +642,14 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     };
     CURRENT = series.concat(computed);
     historySection();
+    medsNowSection();
+    vitalsSection();
     healthSection();
     panelsSection(series.concat(computed), xMin, xMax, numericCount);
     var rest = series.filter(function (s) { return !inPanel[s.key]; });
     var multi = rest.filter(function (s) { return numericCount(s) >= 2; }).sort(byOutThenName);
-    var single = rest.filter(function (s) { return numericCount(s) < 2; }).sort(byOutThenName);
     multi.forEach(function (s) { charts.appendChild(card(s, xMin, xMax)); });
-    if (!multi.length) charts.appendChild(el("div", { class: "empty" }, series.length ? "Пока нет показателей, измеренных дважды." : "Нет анализов за выбранный период."));
-    singleTable(single);
+    if (!multi.length) charts.appendChild(el("div", { class: "empty" }, series.length ? L("Пока нет показателей, измеренных дважды.") : L("Нет анализов за выбранный период.")));
     labTableSection(series);
 
     timeline(items);
@@ -580,14 +663,15 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     var root = document.getElementById("research");
     root.replaceChildren();
     var r = DATA.research;
-    if (!r) { root.appendChild(el("div", { class: "muted" }, "Подборка ещё не составлена. Запустите: npm run db -- research")); return; }
-    if (r.stale) root.appendChild(el("div", { class: "stale" }, "После подборки в базу добавились данные — список проблем мог измениться. Обновить: npm run db -- research"));
-    if (!r.studies.length) root.appendChild(el("div", { class: "muted" }, "Подходящих свежих исследований не нашлось."));
+    if (!r) { root.appendChild(el("div", { class: "muted" }, L("Подборка ещё не составлена. Запустите: npm run db -- research"))); return; }
+    if (LANG === "cs") root.appendChild(el("div", { class: "note" }, L("Текст обзора и подборки написан по-русски (его составляет модель); переведён только интерфейс.")));
+    if (r.stale) root.appendChild(el("div", { class: "stale" }, L("После подборки в базу добавились данные — список проблем мог измениться. Обновить: npm run db -- research")));
+    if (!r.studies.length) root.appendChild(el("div", { class: "muted" }, L("Подходящих свежих исследований не нашлось.")));
     r.studies.forEach(function (s) {
       var d = el("div", { class: "study" });
       d.appendChild(el("span", { class: "topic" }, s.problem));
       d.appendChild(el("div", { class: "t" }, s.title));
-      d.appendChild(el("div", { class: "src" }, s.journal + " · " + s.year + " · " + s.type));
+      d.appendChild(el("div", { class: "src" }, s.journal + " · " + s.year + " · " + L(s.type)));
       d.appendChild(el("p", null, s.summary));
       s.checks.forEach(function (c) { d.appendChild(el("div", { class: "note" }, "⚠ " + c.message)); });
       // only PubMed links are shown, built from the article id
@@ -596,8 +680,8 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     });
     r.notes.forEach(function (n) { root.appendChild(el("div", { class: "note" }, n)); });
     root.appendChild(el("div", { class: "note", style: "margin-top:8px" },
-      "Подобрано " + fmtDate(r.created_at.slice(0, 10)) + " в PubMed (Национальная медицинская библиотека США): систематические обзоры, метаанализы, рандомизированные исследования и клинические рекомендации за последние 3 года. Пересказ — " + r.model + " по аннотации. В PubMed отправлялись только медицинские термины: " +
-      r.problems.map(function (p) { return p.query; }).join("; ") + ". Исследования описывают группы людей, а не вас лично — обсуждайте с врачом."));
+      LF("Подобрано {0} в PubMed (Национальная медицинская библиотека США): систематические обзоры, метаанализы, рандомизированные исследования и клинические рекомендации за последние 3 года. Пересказ — {1} по аннотации. В PubMed отправлялись только медицинские термины: {2}. Исследования описывают группы людей, а не вас лично — обсуждайте с врачом.",
+        fmtDate(r.created_at.slice(0, 10)), r.model, r.problems.map(function (p) { return p.query; }).join("; "))));
   }
 
   function seriesByKey(k) { for (var i = 0; i < DATA.series.length; i++) if (DATA.series[i].key === k) return DATA.series[i]; return null; }
@@ -610,7 +694,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   function pairCard(course, s, xMin, xMax) {
     var c = el("div", { class: "card" });
     c.appendChild(el("h3", null, course.name + " → " + s.name + (s.unit ? ", " + s.unit : "")));
-    c.appendChild(el("div", { class: "muted", style: "font-size:13px" }, "Приём " + coursePeriod(course) + (course.replaced_by ? " · дальше " + course.replaced_by.name : "")));
+    c.appendChild(el("div", { class: "muted", style: "font-size:13px" }, L("Приём ") + coursePeriod(course) + (course.replaced_by ? L(" · дальше ") + course.replaced_by.name : "")));
     var num = s.points.filter(function (p) { return p.value !== null; });
     var box = el("div", { class: "chart" });
     c.appendChild(box);
@@ -623,35 +707,38 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     var l = linkFor(course.id, s.key);
     var ba = el("div", { class: "ba" });
     if (l && l.before) {
-      ba.appendChild(el("b", null, "До назначения: "));
+      ba.appendChild(el("b", null, L("До назначения: ")));
       ba.appendChild(document.createTextNode(l.before.text + " " + (s.unit || "") + outMark(l.before.out) + " (" + fmtDate(l.before.date) + ")"));
     } else {
-      ba.appendChild(el("b", null, "До назначения: "));
-      ba.appendChild(document.createTextNode("анализов нет"));
+      ba.appendChild(el("b", null, L("До назначения: ")));
+      ba.appendChild(document.createTextNode(L("анализов нет")));
     }
     var seq = function (list) { return list.map(function (p) { return p.text + outMark(p.out) + " (" + fmtDate(p.date) + ")"; }).join(" → "); };
     ba.appendChild(el("br"));
-    ba.appendChild(el("b", null, "Во время приёма: "));
-    ba.appendChild(document.createTextNode(l && l.during.length ? seq(l.during) : "анализов нет"));
+    ba.appendChild(el("b", null, L("Во время приёма: ")));
+    ba.appendChild(document.createTextNode(l && l.during.length ? seq(l.during) : L("анализов нет")));
     if (course.end) {
       ba.appendChild(el("br"));
-      ba.appendChild(el("b", null, "После замены" + (course.replaced_by ? " на " + course.replaced_by.name : "") + ": "));
-      ba.appendChild(document.createTextNode(l && l.after_end.length ? seq(l.after_end) : "анализов ещё нет"));
+      ba.appendChild(el("b", null, L("После замены") + (course.replaced_by ? L(" на ") + course.replaced_by.name : "") + ": "));
+      ba.appendChild(document.createTextNode(l && l.after_end.length ? seq(l.after_end) : L("анализов ещё нет")));
     }
     c.appendChild(ba);
-    if (l && !l.expected) c.appendChild(el("div", { class: "caution" }, "Этот показатель обычно не связывают с этим препаратом — пара выбрана вручную."));
+    if (l && !l.expected) c.appendChild(el("div", { class: "caution" }, L("Этот показатель обычно не связывают с этим препаратом — пара выбрана вручную.")));
     return c;
   }
 
   function medsSection(xMin, xMax) {
     var root = document.getElementById("meds");
+    var histRoot = document.getElementById("med-history");
     root.replaceChildren();
+    histRoot.replaceChildren();
     if (!DATA.courses.length) {
-      root.appendChild(el("div", { class: "muted" }, "В подтверждённых выписках нет назначенных препаратов."));
+      root.appendChild(el("div", { class: "muted" }, L("В подтверждённых выписках нет назначенных препаратов.")));
+      histRoot.appendChild(el("div", { class: "muted" }, L("В подтверждённых выписках нет назначенных препаратов.")));
       return;
     }
     root.appendChild(el("div", { class: "caution", style: "margin:0 0 10px" },
-      "Полоса — время приёма по выпискам: от первого назначения до замены другим препаратом той же группы (серая черта) или до конца данных. Когда приём реально начался и закончился, выписки точно не говорят. Совпадение по времени — не доказательство, что изменение вызвано препаратом. Обсуждайте с врачом."));
+      L("Полоса — время приёма по выпискам: от первого назначения до замены другим препаратом той же группы (серая черта) или до конца данных. Когда приём реально начался и закончился, выписки точно не говорят. Совпадение по времени — не доказательство, что изменение вызвано препаратом. Обсуждайте с врачом.")));
 
     // newest first: the drug with the most recent prescription is on top (then the later start) (DATA.courses itself stays oldest-first for the end/replacement logic)
     var lastOf = function (c) { return c.events[c.events.length - 1].date; };
@@ -664,34 +751,34 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
         .forEach(function (s) { auto.appendChild(pairCard(c, s, xMin, xMax)); nAuto++; });
     });
     if (nAuto) {
-      root.appendChild(el("h3", { style: "margin:4px 0 8px" }, "Препарат и его анализы"));
+      root.appendChild(el("h3", { style: "margin:4px 0 8px" }, L("Препарат и его анализы")));
       root.appendChild(auto);
     }
 
     // free choice of any drug × any analyte
-    root.appendChild(el("h3", { style: "margin:18px 0 8px" }, "Другая пара"));
+    root.appendChild(el("h3", { style: "margin:18px 0 8px" }, L("Другая пара")));
     var controls = el("div", { class: "controls" });
-    var selC = el("select", { "aria-label": "Препарат" });
+    var selC = el("select", { "aria-label": L("Препарат") });
     DATA.courses.forEach(function (c) { selC.appendChild(el("option", { value: c.id }, c.name)); });
-    var selS = el("select", { "aria-label": "Показатель" });
+    var selS = el("select", { "aria-label": L("Показатель") });
     function fillSeries() {
       selS.replaceChildren();
-      selS.appendChild(el("option", { value: "" }, "— выберите показатель —"));
+      selS.appendChild(el("option", { value: "" }, L("— выберите показатель —")));
       var c = DATA.courses.filter(function (x) { return x.id === selC.value; })[0];
       var expected = DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; });
       var others = DATA.series.filter(function (s) { return expected.indexOf(s) < 0; });
       if (expected.length) {
-        var g1 = el("optgroup", { label: "обычно связан с препаратом" });
+        var g1 = el("optgroup", { label: L("обычно связан с препаратом") });
         expected.forEach(function (s) { g1.appendChild(el("option", { value: s.key }, s.name + (s.unit ? ", " + s.unit : ""))); });
         selS.appendChild(g1);
       }
-      var g2 = el("optgroup", { label: "другие показатели" });
+      var g2 = el("optgroup", { label: L("другие показатели") });
       others.forEach(function (s) { g2.appendChild(el("option", { value: s.key }, s.name + (s.unit ? ", " + s.unit : ""))); });
       selS.appendChild(g2);
     }
-    controls.appendChild(el("span", { class: "muted" }, "Сравнить"));
+    controls.appendChild(el("span", { class: "muted" }, L("Сравнить")));
     controls.appendChild(selC);
-    controls.appendChild(el("span", { class: "muted" }, "с показателем"));
+    controls.appendChild(el("span", { class: "muted" }, L("с показателем")));
     controls.appendChild(selS);
     root.appendChild(controls);
     var chosen = el("div", { class: "pairs" });
@@ -713,7 +800,11 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     showChosen();
 
     // every drug with its prescriptions as written
-    var list = el("div", { style: "margin-top:14px" });
+    // its own section «История приема препаратов», collapsed by default
+    var hist = el("details", { class: "medhist" });
+    hist.appendChild(el("summary", { style: "font-size:14px" }, LF("Препаратов: {0} — нажмите, чтобы раскрыть", newestFirst.length)));
+    var list = el("div", { style: "margin-top:6px" });
+    hist.appendChild(list);
     newestFirst.forEach(function (c) {
       var d = el("div", { class: "course" });
       var h = el("div");
@@ -721,19 +812,19 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       h.appendChild(el("b", null, c.name));
       h.appendChild(el("span", null, " · " + coursePeriod(c) + (c.replaced_by ? " → " + c.replaced_by.name : "")));
       var targets = DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; }).map(function (s) { return s.name; });
-      h.appendChild(el("span", { class: "muted" }, targets.length ? " · связанные показатели: " + targets.join(", ") : " · связанных показателей в базе нет"));
+      h.appendChild(el("span", { class: "muted" }, targets.length ? L(" · связанные показатели: ") + targets.join(", ") : L(" · связанных показателей в базе нет")));
       d.appendChild(h);
       var ul = el("ul", { class: "ev" });
       // the top (newest) line is highlighted for a drug prescribed in the current year
       var thisYear = DATA.generated_at.slice(0, 4);
       c.events.slice().reverse().forEach(function (e, idx) {
-        var li = el("li", idx === 0 && e.date.slice(0, 4) === thisYear ? { class: "cur" } : null, fmtDate(e.date) + (e.who ? " · " + e.who : "") + " · «" + e.quote + "» · документ №" + e.doc);
+        var li = el("li", idx === 0 && e.date.slice(0, 4) === thisYear ? { class: "cur" } : null, fmtDate(e.date) + (e.who ? " · " + e.who : "") + " · «" + e.quote + "» · " + docRef(e.doc, true));
         ul.appendChild(li);
       });
       d.appendChild(ul);
       list.appendChild(d);
     });
-    root.appendChild(list);
+    histRoot.appendChild(hist);
   }
 
   // ---------- Claude's review (covers all data, not affected by the period filter) ----------
@@ -743,16 +834,19 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     root.replaceChildren();
     var r = DATA.review;
     if (!r) {
-      root.appendChild(el("div", { class: "muted" }, "Обзор ещё не составлен. Запустите: npm run db -- review"));
+      root.appendChild(el("div", { class: "muted" }, L("Обзор ещё не составлен. Запустите: npm run db -- review")));
       return;
     }
-    if (r.stale) root.appendChild(el("div", { class: "stale" }, "После этого обзора в базу добавились или изменились данные — обзор мог устареть. Обновить: npm run db -- review"));
+    if (LANG === "cs") {
+      root.appendChild(el("div", { class: "note" }, L("Текст обзора и подборки написан по-русски (его составляет модель); переведён только интерфейс.")));
+    }
+    if (r.stale) root.appendChild(el("div", { class: "stale" }, L("После этого обзора в базу добавились или изменились данные — обзор мог устареть. Обновить: npm run db -- review")));
     root.appendChild(el("p", { class: "summary" }, r.summary));
     r.summary_checks.forEach(function (c) { root.appendChild(el("div", { class: "note" }, "⚠ " + c.message)); });
     var shown = r.findings.filter(function (f) { return f.status !== "rejected"; });
     shown.forEach(function (f) { root.appendChild(finding(f)); });
     if (r.data_gaps.length) {
-      root.appendChild(el("div", { class: "sec", style: "margin-top:10px" }, "Чего не хватает для выводов"));
+      root.appendChild(el("div", { class: "sec", style: "margin-top:10px" }, L("Чего не хватает для выводов")));
       var ul = el("ul");
       r.data_gaps.forEach(function (g) { ul.appendChild(el("li", null, g)); });
       root.appendChild(ul);
@@ -760,29 +854,29 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     var rejected = r.findings.filter(function (f) { return f.status === "rejected"; });
     if (rejected.length) {
       var d = el("details");
-      d.appendChild(el("summary", null, "Отброшенные выводы без подтверждения в данных (" + rejected.length + ")"));
+      d.appendChild(el("summary", null, LF("Отброшенные выводы без подтверждения в данных ({0})", rejected.length)));
       rejected.forEach(function (f) { d.appendChild(finding(f)); });
       root.appendChild(d);
     }
-    root.appendChild(el("div", { class: "note" }, "Составлено " + fmtDate(r.created_at.slice(0, 10)) + " (" + r.model + ") по подтверждённым данным. Модель видела год рождения, но не имя. Это наблюдения и вопросы для врача, а не диагноз и не назначение лечения."));
+    root.appendChild(el("div", { class: "note" }, LF("Составлено {0} ({1}) по подтверждённым данным. Модель видела год рождения, но не имя. Это наблюдения и вопросы для врача, а не диагноз и не назначение лечения.", fmtDate(r.created_at.slice(0, 10)), r.model)));
   }
   function finding(f) {
     var d = el("div", { class: "finding" });
     var top = el("div");
-    top.appendChild(el("span", { class: "sev " + f.severity }, SEV[f.severity] || f.severity));
-    top.appendChild(el("span", { class: "ver " + f.status }, f.status === "verified" ? "✓ ссылки и числа проверены" : f.status === "check" ? "⚠ проверьте: есть замечания" : "✕ не подтверждено"));
+    top.appendChild(el("span", { class: "sev " + f.severity }, L(SEV[f.severity]) || f.severity));
+    top.appendChild(el("span", { class: "ver " + f.status }, f.status === "verified" ? L("✓ ссылки и числа проверены") : f.status === "check" ? L("⚠ проверьте: есть замечания") : L("✕ не подтверждено")));
     d.appendChild(top);
     d.appendChild(el("h4", null, f.title));
     d.appendChild(el("p", null, f.explanation));
     f.checks.filter(function (c) { return c.level !== "ok"; }).forEach(function (c) { d.appendChild(el("div", { class: "note" }, "⚠ " + c.message)); });
     if (f.evidence.length) {
       var ul = el("ul", { class: "ev" });
-      f.evidence.forEach(function (e) { ul.appendChild(el("li", null, fmtDate(e.date) + " · " + e.label + " · документ №" + e.doc)); });
+      f.evidence.forEach(function (e) { ul.appendChild(el("li", null, fmtDate(e.date) + " · " + e.label + " · " + docRef(e.doc, true))); });
       d.appendChild(ul);
     }
     if (f.question_for_doctor) {
       var q = el("div", { class: "q" });
-      q.appendChild(el("b", null, "Вопрос врачу: "));
+      q.appendChild(el("b", null, L("Вопрос врачу: ")));
       q.appendChild(document.createTextNode(f.question_for_doctor));
       d.appendChild(q);
     }
@@ -793,10 +887,10 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   function card(s, xMin, xMax) {
     var c = el("div", { class: "card" });
     var h3 = el("h3", null, s.name + (s.unit ? ", " + s.unit : ""));
-    if (s.computed) h3.appendChild(el("span", { class: "calc" }, "посчитано программой"));
+    if (s.computed) h3.appendChild(el("span", { class: "calc" }, L("посчитано программой")));
     c.appendChild(h3);
     var last = s.points[s.points.length - 1];
-    c.appendChild(el("div", { class: "meta" }, "измерений: " + s.points.length + " · последнее " + fmtDate(last.date)));
+    c.appendChild(el("div", { class: "meta" }, L("измерений: ") + s.points.length + L(" · последнее ") + fmtDate(last.date)));
     var num = s.points.filter(function (p) { return p.value !== null; });
     if (num.length) {
       var box = el("div", { class: "chart" });
@@ -804,11 +898,11 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       var lanes = DATA.courses.filter(function (c) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; });
       requestAnimationFrame(function () { drawChart(box, s, num, xMin, xMax, lanes); });
     } else {
-      c.appendChild(el("div", { class: "note" }, "Нечисловые результаты — только в таблице."));
+      c.appendChild(el("div", { class: "note" }, L("Нечисловые результаты — только в таблице.")));
     }
     var refs = {};
     s.points.forEach(function (p) { refs[fmtRange(p.lo, p.hi)] = 1; });
-    if (Object.keys(refs).length > 1) c.appendChild(el("div", { class: "note" }, "Нормы в разных бланках различаются; закрашена норма последнего анализа."));
+    if (Object.keys(refs).length > 1) c.appendChild(el("div", { class: "note" }, L("Нормы в разных бланках различаются; закрашена норма последнего анализа.")));
     c.appendChild(table(s));
     return c;
   }
@@ -831,7 +925,6 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   }
 
   // ---------- anamnesis and diagnoses from doctors' conclusions, by doctor; Russian / original (Czech) ----------
-  var HLANG = "ru";
   var IN_RANGE = function () { return true; };
   var HTXT = {
     ru: { anamnesis: "Анамнез", diagnoses: "Диагнозы", noDoctor: "Врач не указан в документе",
@@ -843,28 +936,15 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       noteD: "Pouze to, co lékař zapsal ve zprávě. Opakování jsou odstraněna: každá diagnóza je uvedena jednou, podle prvního zápisu — s lékařem a datem, kdy byla poprvé zapsána. Kódy MKN-10 jsou uvedeny tak, jak jsou v dokumentu.",
       none: "V potvrzených zprávách nejsou žádné záznamy." }
   };
-  function langSwitch(title, hasCs) {
-    title.querySelectorAll(".langsw").forEach(function (x) { x.remove(); });
-    if (!hasCs) return;
-    var sw = el("span", { class: "langsw" });
-    [["ru", "Русский"], ["cs", "Čeština"]].forEach(function (l) {
-      var b = el("button", { type: "button", class: HLANG === l[0] ? "on" : "" }, l[1]);
-      b.addEventListener("click", function () { HLANG = l[0]; historySection(); });
-      sw.appendChild(b);
-    });
-    title.appendChild(sw);
-  }
   function historyBlock(id, groups, label, note) {
     var root = document.getElementById(id);
     root.replaceChildren();
-    var T = HTXT[HLANG];
+    var T = HTXT[LANG];
     groups = groups.map(function (g) {
       return { doctor: g.doctor, role: g.role, last: g.last, entries: g.entries.filter(function (e) { return IN_RANGE(e.date); }) };
     }).filter(function (g) { return g.entries.length; });
-    var hasCs = groups.some(function (g) { return g.entries.some(function (e) { return e.ru; }); });
     var title = document.getElementById(id + "-title");
     title.firstChild.textContent = T[label];
-    langSwitch(title, hasCs);
     document.getElementById(id + "-note").textContent = T[note];
     if (!groups.length) { root.appendChild(el("div", { class: "muted" }, T.none)); return; }
     groups.forEach(function (g) {
@@ -875,7 +955,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       g.entries.forEach(function (e) {
         var li = el("li");
         li.appendChild(el("span", { class: "d" }, fmtDate(e.date)));
-        li.appendChild(document.createTextNode(HLANG === "ru" && e.ru ? e.ru : e.text));
+        li.appendChild(document.createTextNode(LANG === "ru" && e.ru ? e.ru : e.text));
         if (e.icd10) li.appendChild(document.createTextNode(" [" + e.icd10 + "]"));
         ul.appendChild(li);
       });
@@ -888,14 +968,67 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     historyBlock("diagnoses", DATA.history.diagnoses, "diagnoses", "noteD");
   }
 
+  // ---------- what is taken now: the drugs of the latest medication list, with doses as written ----------
+  function plainTable(head, rows) {
+    var tb = el("table");
+    var hr = el("tr");
+    head.forEach(function (h) { hr.appendChild(el("th", null, L(h))); });
+    tb.appendChild(hr);
+    rows.forEach(function (cells) {
+      var r = el("tr");
+      cells.forEach(function (c) {
+        var td = el("td");
+        if (c && c.nodeType) td.appendChild(c); else td.textContent = c === null || c === undefined ? "" : c;
+        r.appendChild(td);
+      });
+      tb.appendChild(r);
+    });
+    return tb;
+  }
+  function medsNowSection() {
+    var root = document.getElementById("meds-now");
+    var note = document.getElementById("meds-now-note");
+    root.replaceChildren();
+    var m = DATA.meds_now;
+    if (!m || !m.as_of) { note.textContent = ""; root.appendChild(el("div", { class: "muted" }, L("В подтверждённых документах нет списка препаратов."))); return; }
+    note.textContent = LF("По последнему списку препаратов в документах — от {0} ({1}). Это то, что записал врач, а не подтверждённый приём. Схема 1-0-0 — таблеток утром, днём и вечером.", fmtDate(m.as_of), docRef(m.doc, true));
+    root.appendChild(plainTable(["Препарат", "Доза / схема", "Впервые в записях", "Последняя запись", "Источник"], m.current.map(function (d) {
+      var dose = el("span", null, d.dose || "—");
+      if (d.prev_dose) dose.appendChild(el("span", { class: "muted", style: "display:block;font-size:12px" }, L("раньше: ") + d.prev_dose.dose + " (" + fmtDate(d.prev_dose.date) + ")"));
+      return [el("b", null, d.drug), dose, fmtDate(d.since), fmtDate(d.last) + " · " + docRef(d.doc, true), d.who || ""];
+    })));
+    if (m.earlier.length) {
+      var det = el("details");
+      det.appendChild(el("summary", null, LF("Были в прошлых записях, в последнем списке нет ({0})", m.earlier.length)));
+      det.appendChild(plainTable(["Препарат", "Доза", "Последняя запись"], m.earlier.map(function (d) {
+        return [d.drug, d.dose || "—", fmtDate(d.last) + " · " + docRef(d.doc, true)];
+      })));
+      root.appendChild(det);
+    }
+  }
+
+  // ---------- blood pressure, pulse, height, weight, BMI: every examination that prints them, newest first ----------
+  function vitalsSection() {
+    var root = document.getElementById("vitals");
+    var note = document.getElementById("vitals-note");
+    root.replaceChildren();
+    var v = DATA.vitals || [];
+    if (!v.length) { note.textContent = ""; root.appendChild(el("div", { class: "muted" }, L("В подтверждённых осмотрах нет давления, роста и веса."))); return; }
+    note.textContent = L("От новых к старым, за всё время. Значения взяты из текста осмотров в документах. * — в этом осмотре не напечатано: ИМТ посчитан программой (вес / рост²), рост взят из ближайшего осмотра.");
+    var n = function (x) { return x === null || x === undefined ? "—" : fmtNum(x); };
+    root.appendChild(plainTable(["Дата", "Давление, мм рт. ст.", "Пульс, уд/мин", "Рост, см", "Вес, кг", "ИМТ", "Документ"], v.map(function (r) {
+      return [fmtDate(r.date), r.bp || "—", n(r.pulse), n(r.height) + (r.height_borrowed && r.height !== null ? " *" : ""), n(r.weight), n(r.bmi) + (r.bmi_calc && r.bmi !== null ? " *" : ""), docRef(r.doc, true)];
+    })));
+  }
+
   function healthSection() {
     var root = document.getElementById("health");
     root.replaceChildren();
-    var ST = { attention: "есть отклонения", ok: "в норме", nodata: "нет данных" };
-    DATA.panels.filter(function (p) { return p.status !== "nodata"; })
+    var ST = { attention: L("есть отклонения"), ok: L("в норме"), nodata: L("нет данных") };
+    panelsL().filter(function (p) { return p.status !== "nodata"; })
       .sort(function (a, b) { return (a.status === "attention" ? 0 : 1) - (b.status === "attention" ? 0 : 1); })
       .forEach(function (p) {
-        var c = el("div", { class: "hcard open", tabindex: "0", role: "button", "aria-label": p.title + ": показать анализы группы в таблице" });
+        var c = el("div", { class: "hcard open", tabindex: "0", role: "button", "aria-label": p.title + L(": показать анализы группы в таблице") });
         var h = el("h3");
         h.appendChild(el("span", null, p.title));
         h.appendChild(el("span", { class: "st " + p.status }, ST[p.status]));
@@ -908,7 +1041,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
         });
         c.appendChild(ul);
         var more = el("div", { class: "more" });
-        more.appendChild(el("span", null, "Анализы группы в таблице ↓"));
+        more.appendChild(el("span", null, L("Анализы группы в таблице ↓")));
         c.appendChild(more);
         c.addEventListener("click", function () { goToTable(p); });
         c.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goToTable(p); } });
@@ -916,73 +1049,39 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       });
   }
 
-  // ---------- groups of related analytes: charts side by side, single values in a table ----------
+  // ---------- groups of related analytes: charts side by side (single values are in the table of all analyses) ----------
   function panelsSection(all, xMin, xMax, numericCount) {
     var root = document.getElementById("panels");
     root.replaceChildren();
-    DATA.panels.forEach(function (p) {
+    panelsL().forEach(function (p) {
       var members = p.keys.map(function (k) { return all.filter(function (s) { return s.key === k; })[0]; }).filter(Boolean);
       if (!members.length) return;
+      var withTrend = members.filter(function (s) { return numericCount(s) >= 2; });
+      if (!withTrend.length) return; // measured once: only in the table «Все анализы по категориям»
       var box = el("div", { class: "panel", id: "panel-" + p.id });
       var ph = el("h3", null, p.title);
-      var gb = el("button", { class: "gbtn", type: "button" }, "Общий график");
+      var gb = el("button", { class: "gbtn", type: "button" }, L("Общий график"));
       gb.addEventListener("click", function () { openGroup(p); });
       ph.appendChild(gb);
       box.appendChild(ph);
       box.appendChild(el("div", { class: "about" }, p.about));
-      var withTrend = members.filter(function (s) { return numericCount(s) >= 2; });
-      var once = members.filter(function (s) { return numericCount(s) < 2; });
-      if (withTrend.length) {
-        var g = el("div", { class: "grid" });
-        withTrend.forEach(function (s) { g.appendChild(card(s, xMin, xMax)); });
-        box.appendChild(g);
-      }
-      if (once.length) box.appendChild(valuesTable(once));
+      var g = el("div", { class: "grid" });
+      withTrend.forEach(function (s) { g.appendChild(card(s, xMin, xMax)); });
+      box.appendChild(g);
       root.appendChild(box);
     });
   }
 
-  // Analytes measured once (or only non-numeric results): one compact table, out-of-range first.
-  function singleTable(list) {
-    var root = document.getElementById("single");
-    var title = document.getElementById("single-title");
-    root.replaceChildren();
-    title.hidden = root.hidden = list.length === 0;
-    if (!list.length) return;
-    root.appendChild(valuesTable(list));
-  }
-
-  function valuesTable(list) {
-    var tb = el("table");
-    var hr = el("tr");
-    ["Показатель", "Значение", "Норма", "", "Дата", "Документ"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
-    tb.appendChild(hr);
-    list.forEach(function (s) {
-      var p = s.points[s.points.length - 1];
-      var r = el("tr");
-      r.appendChild(el("td", null, s.name));
-      r.appendChild(el("td", null, p.text + (s.unit ? " " + s.unit : "")));
-      r.appendChild(el("td", null, p.ref || fmtRange(p.lo, p.hi)));
-      var flag = el("td");
-      if (p.out) flag.appendChild(el("span", { class: "badge" }, p.out === "high" ? "▲ выше" : "▼ ниже"));
-      r.appendChild(flag);
-      r.appendChild(el("td", null, fmtDate(p.date)));
-      r.appendChild(el("td", null, "№" + p.doc + (p.lab ? " · " + p.lab : "")));
-      tb.appendChild(r);
-    });
-    return tb;
-  }
-
   function table(s) {
     var d = el("details");
-    d.appendChild(el("summary", null, "Таблица значений"));
+    d.appendChild(el("summary", null, L("Таблица значений")));
     var tb = el("table");
     var hr = el("tr");
-    ["Дата", "Значение", "Норма", "", "Документ"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
+    ["Дата", "Значение", "Норма", "", "Документ"].forEach(function (h) { hr.appendChild(el("th", null, L(h))); });
     tb.appendChild(hr);
     s.points.slice().reverse().forEach(function (p) {
       var r = el("tr");
-      [fmtDate(p.date), p.text + " " + (s.unit || ""), p.ref || fmtRange(p.lo, p.hi), outLabel(p.out), "№" + p.doc + (p.lab ? " · " + p.lab : "")]
+      [fmtDate(p.date), p.text + " " + (s.unit || ""), p.ref || fmtRange(p.lo, p.hi), outLabel(p.out), srcOf(p)]
         .forEach(function (v) { r.appendChild(el("td", null, v)); });
       tb.appendChild(r);
     });
@@ -995,12 +1094,12 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   function laneText(c) {
     return c.name + ": " + c.events.map(function (e) {
       var d = shortDose(e.dose);
-      return (d ? d + " " : "") + "с " + fmtDate(e.date);
-    }).join(" → ") + (c.end ? " · по " + fmtDate(c.end) + (c.replaced_by ? " (заменён на " + c.replaced_by.name + ")" : "") : "");
+      return (d ? d + " " : "") + L("с ") + fmtDate(e.date);
+    }).join(" → ") + (c.end ? L(" · по ") + fmtDate(c.end) + (c.replaced_by ? " " + L("(заменён на ") + c.replaced_by.name + ")" : "") : "");
   }
   /** "с 17.02.2023 по 03.02.2025" or "с 17.02.2023 — по сей день по выпискам". */
   function coursePeriod(c) {
-    return "с " + fmtDate(c.events[0].date) + (c.end ? " по " + fmtDate(c.end) : " — продолжается по последней выписке");
+    return L("с ") + fmtDate(c.events[0].date) + (c.end ? L(" по ") + fmtDate(c.end) : L(" — продолжается по последней выписке"));
   }
 
   function drawChart(box, s, pts, xMin, xMax, lanes) {
@@ -1026,7 +1125,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     var Y = function (v) { return m.t + (1 - (v - yMin) / (yMax - yMin || 1)) * (H - m.t - m.b); };
 
     var root = svg("svg", { viewBox: "0 0 " + W + " " + H, height: H, tabindex: "0", role: "img",
-      "aria-label": s.name + ": " + pts.length + " измерений, последнее " + last.text + " " + (s.unit || "") + " (" + fmtDate(last.date) + ")" });
+      "aria-label": s.name + ": " + pts.length + L(" измерений, последнее ") + last.text + " " + (s.unit || "") + " (" + fmtDate(last.date) + ")" });
 
     // reference band (latest printed range), recessive
     if (lo !== null || hi !== null) {
@@ -1036,7 +1135,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       [[hi, y0, hi !== null && hi <= yMax], [lo, y1, lo !== null && lo >= yMin]].forEach(function (b) {
         if (b[2]) root.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: b[1], y2: b[1], stroke: "var(--norm-line)", "stroke-width": 1.5, "stroke-dasharray": "5 3" }));
       });
-      if (y1 - y0 >= 16) root.appendChild(svg("text", { x: m.l + 4, y: y0 + 12, class: "bandlabel" }, "норма"));
+      if (y1 - y0 >= 16) root.appendChild(svg("text", { x: m.l + 4, y: y0 + 12, class: "bandlabel" }, L("норма")));
     }
     // gridlines + y ticks
     var g = svg("g", { class: "axis" });
@@ -1075,13 +1174,13 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       lane.appendChild(svg("rect", { x: xs[0], y: yLane + 9, width: Math.max(2, xEnd - xs[0]), height: 6, rx: 3, fill: "var(--med)", opacity: 0.35 }));
       if (c.end) {
         var cap = svg("rect", { x: xEnd - 1.5, y: yLane + 4, width: 3, height: 16, rx: 1, fill: "var(--text-secondary)" });
-        cap.appendChild(svg("title", {}, fmtDate(c.end) + ": " + c.name + " — конец приёма" + (c.replaced_by ? ", дальше " + c.replaced_by.name : "")));
+        cap.appendChild(svg("title", {}, fmtDate(c.end) + ": " + c.name + L(" — конец приёма") + (c.replaced_by ? L(", дальше ") + c.replaced_by.name : "")));
         lane.appendChild(cap);
         lane.appendChild(svg("line", { x1: xEnd, x2: xEnd, y1: m.t, y2: H - m.b, stroke: "var(--text-secondary)", "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.6 }));
       }
       c.events.forEach(function (e, i) {
         var tk = svg("rect", { x: xs[i] - 1.5, y: yLane + 6, width: 3, height: 12, rx: 1.5, fill: "var(--med)" });
-        tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + e.dose : "") + " — «" + e.quote + "», документ №" + e.doc));
+        tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + e.dose : "") + " — «" + e.quote + "», " + docRef(e.doc, true)));
         lane.appendChild(tk);
         lane.appendChild(svg("line", { x1: xs[i], x2: xs[i], y1: m.t, y2: H - m.b, stroke: "var(--med)", "stroke-width": 1, opacity: 0.5 }));
       });
@@ -1125,10 +1224,10 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       tip.appendChild(el("div", { style: "font-weight:600" }, s.name));
       var l1 = el("div"); l1.appendChild(el("span", { class: "k" + (p.out ? " out" : "") })); l1.appendChild(el("span", { class: "v" }, p.text + " " + (s.unit || "")));
       tip.appendChild(l1);
-      tip.appendChild(el("div", { class: "muted" }, fmtDate(p.date) + " · норма " + fmtRange(p.lo, p.hi)));
+      tip.appendChild(el("div", { class: "muted" }, fmtDate(p.date) + " · " + L("норма ") + fmtRange(p.lo, p.hi)));
       if (p.out) tip.appendChild(el("div", null, outLabel(p.out)));
-      tip.appendChild(el("div", { class: "muted" }, "документ №" + p.doc + (p.lab ? " · " + p.lab : "")));
-      if (p.printed) tip.appendChild(el("div", { class: "muted" }, "* " + p.printed));
+      tip.appendChild(el("div", { class: "muted" }, srcOf(p)));
+      if (p.printed) tip.appendChild(el("div", { class: "muted" }, "* " + pr(p)));
       tip.style.display = "block";
       var scale = box.clientWidth / W;
       var left = x * scale + 12;
@@ -1171,7 +1270,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 
   function openGroup(panel) {
     var dlg = document.getElementById("groupDlg");
-    document.getElementById("groupTitle").textContent = panel.title + " — общий график";
+    document.getElementById("groupTitle").textContent = panel.title + L(" — общий график");
     document.getElementById("groupAbout").textContent = panel.about;
     var members = panel.keys.map(function (k) { return CURRENT.filter(function (s) { return s.key === k; })[0]; }).filter(Boolean);
     var withNorm = members.filter(function (s) { return s.points.some(function (q) { return normOf(q) !== null; }); });
@@ -1194,11 +1293,11 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     function fillLegend() {
       legend.replaceChildren();
       var bar = el("div", { class: "lbtns" });
-      var all = el("button", { type: "button", class: "gbtn" }, "Показать все");
+      var all = el("button", { type: "button", class: "gbtn" }, L("Показать все"));
       all.addEventListener("click", function () { state.forEach(function (x) { turn(x, true); }); fillLegend(); draw(); });
-      var none = el("button", { type: "button", class: "gbtn" }, "Скрыть все");
+      var none = el("button", { type: "button", class: "gbtn" }, L("Скрыть все"));
       none.addEventListener("click", function () { state.forEach(function (x) { turn(x, false); }); fillLegend(); draw(); });
-      var out = el("button", { type: "button", class: "gbtn" }, "Только вне нормы");
+      var out = el("button", { type: "button", class: "gbtn" }, L("Только вне нормы"));
       out.addEventListener("click", function () { state.forEach(function (x) { turn(x, false); }); state.forEach(function (x) { if (flagged(x.s)) turn(x, true); }); fillLegend(); draw(); });
       bar.appendChild(all); bar.appendChild(none); bar.appendChild(out);
       legend.appendChild(bar);
@@ -1210,15 +1309,15 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
         item.appendChild(sw);
         item.appendChild(el("span", null, x.s.name + (x.s.unit ? ", " + x.s.unit : "")));
         if (flagged(x.s)) item.appendChild(el("span", { class: "lflag" }, "▲▼"));
-        item.title = x.on ? "Скрыть с графика" : "Показать на графике";
+        item.title = x.on ? L("Скрыть с графика") : L("Показать на графике");
         item.addEventListener("click", function () { turn(x, !x.on); fillLegend(); draw(); });
         item.addEventListener("mouseenter", function () { if (api && x.on) api.highlight(x.s.key); });
         item.addEventListener("mouseleave", function () { if (api) api.highlight(null); });
         legend.appendChild(item);
       });
     }
-    var notes = ["Шкала общая для всех: серая полоса — норма бланка (низ — нижняя граница, верх — верхняя). У каждого значения своя норма из его бланка, поэтому разные единицы можно сравнивать. Наведите на линию — всплывёт, что это за анализ, и настоящие числа за эту дату. Клик по показателю в списке слева — показать или скрыть; ▲▼ — бывал вне нормы."];
-    if (noNorm.length) notes.push("Без нормы в бланке, поэтому не на общем графике: " + noNorm.map(function (s) { return s.name; }).join(", ") + " — смотрите их отдельные графики в группе.");
+    var notes = [L("Шкала общая для всех: серая полоса — норма бланка (низ — нижняя граница, верх — верхняя). У каждого значения своя норма из его бланка, поэтому разные единицы можно сравнивать. Наведите на линию — всплывёт, что это за анализ, и настоящие числа за эту дату. Клик по показателю в списке слева — показать или скрыть; ▲▼ — бывал вне нормы.")];
+    if (noNorm.length) notes.push(LF("Без нормы в бланке, поэтому не на общем графике: {0} — смотрите их отдельные графики в группе.", noNorm.map(function (s) { return s.name; }).join(", ")));
     document.getElementById("groupNote").textContent = notes.join(" ");
     fillLegend();
     if (!dlg.open) dlg.showModal();
@@ -1234,7 +1333,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 
   function drawGroup(box, list, lanes) {
     box.replaceChildren();
-    if (!list.length) { box.appendChild(el("div", { class: "empty" }, "Выберите показатели в списке слева или нажмите «Показать все».")); return null; }
+    if (!list.length) { box.appendChild(el("div", { class: "empty" }, L("Выберите показатели в списке слева или нажмите «Показать все»."))); return null; }
     var LANE = 20;
     var W = Math.max(box.clientWidth, 240), H = Math.max(380, Math.min(560, window.innerHeight * 0.62)) + lanes.length * LANE;
     var m = { l: 112, r: 24, t: 16 + lanes.length * LANE, b: 30 };
@@ -1252,16 +1351,16 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     var clamp = function (v) { return Math.max(yMin, Math.min(yMax, v)); };
     var Y = function (v) { return m.t + (1 - (clamp(v) - yMin) / (yMax - yMin)) * (H - m.t - m.b); };
 
-    var root = svg("svg", { viewBox: "0 0 " + W + " " + H, height: H, tabindex: "0", role: "img", "aria-label": "Общий график: " + list.map(function (x) { return x.s.name; }).join(", ") });
+    var root = svg("svg", { viewBox: "0 0 " + W + " " + H, height: H, tabindex: "0", role: "img", "aria-label": L("Общий график: ") + list.map(function (x) { return x.s.name; }).join(", ") });
     root.appendChild(svg("rect", { x: m.l, y: Y(1), width: W - m.l - m.r, height: Y(0) - Y(1), fill: "var(--norm-fill)" }));
     var g = svg("g", { class: "axis" });
-    [[1, "верхняя граница"], [0, "нижняя граница"]].forEach(function (r) {
+    [[1, L("верхняя граница")], [0, L("нижняя граница")]].forEach(function (r) {
       g.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: Y(r[0]), y2: Y(r[0]), stroke: "var(--norm-line)", "stroke-width": 1.5, "stroke-dasharray": "5 3" }));
       g.appendChild(svg("text", { x: m.l - 8, y: Y(r[0]) + 4, "text-anchor": "end" }, r[1]));
     });
-    g.appendChild(svg("text", { x: m.l - 8, y: Y(0.5) + 4, "text-anchor": "end" }, "норма"));
-    if (Y(yMax) < Y(1) - 24) g.appendChild(svg("text", { x: m.l - 8, y: (Y(yMax) + Y(1)) / 2 + 4, "text-anchor": "end" }, "выше нормы ▲"));
-    if (Y(yMin) > Y(0) + 24) g.appendChild(svg("text", { x: m.l - 8, y: (Y(yMin) + Y(0)) / 2 + 4, "text-anchor": "end" }, "ниже нормы ▼"));
+    g.appendChild(svg("text", { x: m.l - 8, y: Y(0.5) + 4, "text-anchor": "end" }, L("норма")));
+    if (Y(yMax) < Y(1) - 24) g.appendChild(svg("text", { x: m.l - 8, y: (Y(yMax) + Y(1)) / 2 + 4, "text-anchor": "end" }, L("выше нормы ▲")));
+    if (Y(yMin) > Y(0) + 24) g.appendChild(svg("text", { x: m.l - 8, y: (Y(yMin) + Y(0)) / 2 + 4, "text-anchor": "end" }, L("ниже нормы ▼")));
     g.appendChild(svg("line", { x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b, stroke: "var(--axis)", "stroke-width": 1 }));
     var spanYears = (xMax - xMin) / (365.25 * 864e5), xt = [];
     if (spanYears >= 2) {
@@ -1284,7 +1383,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       root.appendChild(svg("rect", { x: xs[0], y: yLane + 9, width: Math.max(2, xEnd - xs[0]), height: 6, rx: 3, fill: "var(--med)", opacity: 0.35 }));
       if (c.end) {
         var cap = svg("rect", { x: xEnd - 1.5, y: yLane + 4, width: 3, height: 16, rx: 1, fill: "var(--text-secondary)" });
-        cap.appendChild(svg("title", {}, fmtDate(c.end) + ": " + c.name + " — конец приёма" + (c.replaced_by ? ", дальше " + c.replaced_by.name : "")));
+        cap.appendChild(svg("title", {}, fmtDate(c.end) + ": " + c.name + L(" — конец приёма") + (c.replaced_by ? L(", дальше ") + c.replaced_by.name : "")));
         root.appendChild(cap);
         root.appendChild(svg("line", { x1: xEnd, x2: xEnd, y1: m.t, y2: H - m.b, stroke: "var(--text-secondary)", "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.6 }));
       }
@@ -1378,7 +1477,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
           r.appendChild(el("span", { class: "sw", style: "background:" + l.x.color }));
           r.appendChild(el("span", null, l.x.s.name + ": "));
           r.appendChild(el("b", null, q.p.text + (l.x.s.unit ? " " + l.x.s.unit : "")));
-          r.appendChild(el("span", { class: "muted" }, " норма " + fmtRange(q.p.lo, q.p.hi) + (q.p.out ? " · " + outLabel(q.p.out) : "") + (q.p.printed ? " · * " + q.p.printed : "")));
+          r.appendChild(el("span", { class: "muted" }, L(" норма ") + fmtRange(q.p.lo, q.p.hi) + (q.p.out ? " · " + outLabel(q.p.out) : "") + (q.p.printed ? " · * " + pr(q.p) : "")));
           tip.appendChild(r);
         });
       });
@@ -1414,7 +1513,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     series.forEach(function (s) { byKey[s.key] = s; });
     var shortDate = function (iso) { var p = iso.split("-"); return p[2] + "." + p[1] + "." + p[0].slice(2); };
     var any = false;
-    DATA.categories.forEach(function (c) {
+    categoriesL().forEach(function (c) {
       var rows = c.keys.map(function (k) { return byKey[k]; }).filter(Boolean);
       if (!rows.length) return;
       any = true;
@@ -1428,9 +1527,9 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 
       var chip = el("a", { href: "#cat-" + c.id });
       chip.appendChild(el("span", null, c.title));
-      chip.appendChild(el("span", { class: "n", title: "всего анализов" }, String(rows.length)));
-      if (highNow) chip.appendChild(el("span", { class: "hi", title: "выше нормы" }, "▲ " + highNow));
-      if (lowNow) chip.appendChild(el("span", { class: "lo", title: "ниже нормы" }, "▼ " + lowNow));
+      chip.appendChild(el("span", { class: "n", title: L("всего анализов") }, String(rows.length)));
+      if (highNow) chip.appendChild(el("span", { class: "hi", title: L("выше нормы") }, "▲ " + highNow));
+      if (lowNow) chip.appendChild(el("span", { class: "lo", title: L("ниже нормы") }, "▼ " + lowNow));
       chip.addEventListener("click", function () { var d = document.getElementById("cat-" + c.id); if (d) d.open = true; });
       nav.appendChild(chip);
 
@@ -1438,13 +1537,13 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       box.open = outNow > 0;
       var sum = el("summary");
       sum.appendChild(el("span", null, c.title));
-      sum.appendChild(el("span", { class: "meta" }, "показателей: " + rows.length + " · дат: " + dates.length + (outNow ? " · вне нормы в последнем анализе: " + outNow : "")));
+      sum.appendChild(el("span", { class: "meta" }, L("показателей: ") + rows.length + L(" · дат: ") + dates.length + (outNow ? L(" · вне нормы в последнем анализе: ") + outNow : "")));
       box.appendChild(sum);
       var wrap = el("div", { class: "ltwrap" });
       var tb = el("table", { class: "lt" });
       var thead = el("thead"), hr = el("tr");
-      hr.appendChild(el("th", { class: "nm", scope: "col" }, "Показатель"));
-      hr.appendChild(el("th", { class: "ref", scope: "col", style: "text-align:left" }, "Норма"));
+      hr.appendChild(el("th", { class: "nm", scope: "col" }, L("Показатель")));
+      hr.appendChild(el("th", { class: "ref", scope: "col", style: "text-align:left" }, L("Норма")));
       dates.forEach(function (d) { hr.appendChild(el("th", { scope: "col", title: fmtDate(d) }, shortDate(d))); });
       thead.appendChild(hr);
       tb.appendChild(thead);
@@ -1462,10 +1561,10 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
         dates.forEach(function (d) {
           var p = s.points.filter(function (x) { return x.date === d; })[0];
           if (!p) { r.appendChild(el("td", { class: "empty" }, "·")); return; }
-          var td = el("td", { class: "v" + (p.out ? " out" : ""), title: fmtDate(d) + " · норма " + (p.ref || fmtRange(p.lo, p.hi)) + " · документ №" + p.doc + (p.printed ? " · " + p.printed : "") });
+          var td = el("td", { class: "v" + (p.out ? " out" : ""), title: fmtDate(d) + " · " + L("норма ") + (p.ref || fmtRange(p.lo, p.hi)) + " · " + srcOf(p) + (p.printed ? " · " + pr(p) : "") });
           td.appendChild(el("span", null, p.text));
-          if (p.printed) td.appendChild(el("sup", { class: "muted", "aria-label": p.printed }, "*"));
-          if (p.out) td.appendChild(el("span", { class: "f " + (p.out === "high" ? "hi" : "lo"), "aria-label": p.out === "high" ? "выше нормы" : "ниже нормы" }, p.out === "high" ? "▲" : "▼"));
+          if (p.printed) td.appendChild(el("sup", { class: "muted", "aria-label": pr(p) }, "*"));
+          if (p.out) td.appendChild(el("span", { class: "f " + (p.out === "high" ? "hi" : "lo"), "aria-label": p.out === "high" ? L("выше нормы") : L("ниже нормы") }, p.out === "high" ? "▲" : "▼"));
           r.appendChild(td);
         });
         body.appendChild(r);
@@ -1479,35 +1578,35 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       box.addEventListener("toggle", toEnd);
       requestAnimationFrame(toEnd);
     });
-    if (!any) root.appendChild(el("div", { class: "empty" }, "Нет анализов за выбранный период."));
+    if (!any) root.appendChild(el("div", { class: "empty" }, L("Нет анализов за выбранный период.")));
   }
 
   // ---------- conclusions timeline (newest first) ----------
   function timeline(items) {
     var root = document.getElementById("timeline");
     root.replaceChildren();
-    if (!items.length) { root.appendChild(el("div", { class: "muted" }, "Нет заключений за выбранный период.")); return; }
+    if (!items.length) { root.appendChild(el("div", { class: "muted" }, L("Нет заключений за выбранный период."))); return; }
     var byDoc = {};
     var order = [];
     items.forEach(function (i) { if (!byDoc[i.doc]) { byDoc[i.doc] = []; order.push(i.doc); } byDoc[i.doc].push(i); });
     order.sort(function (a, b) { return byDoc[b][0].date.localeCompare(byDoc[a][0].date) || b - a; });
     order.forEach(function (docId) {
       var list = byDoc[docId], first = list[0];
-      var d = el("div", { class: "doc" });
-      d.appendChild(el("div", { class: "when" }, fmtDate(first.date) + " · " + (DOC_TYPE[first.docType] || first.docType) + (first.who ? ": " + first.who : "")));
+      var d = el("details", { class: "doc" });
+      d.appendChild(el("summary", { class: "when" }, fmtDate(first.date) + " · " + (DOC_TYPE[first.docType] ? L(DOC_TYPE[first.docType]) : first.docType) + (first.who ? ": " + first.who : "")));
       SECTION_ORDER.forEach(function (sec) {
         var xs = list.filter(function (i) { return i.section === sec; });
         if (!xs.length) return;
-        d.appendChild(el("div", { class: "sec" }, SECTION[sec]));
+        d.appendChild(el("div", { class: "sec" }, L(SECTION[sec])));
         var ul = el("ul");
         xs.forEach(function (i) {
           var li = el("li", null, "«" + i.quote + "»");
-          if (i.icd10) li.appendChild(el("span", { class: "muted" }, " · МКБ-10 " + i.icd10));
+          if (i.icd10) li.appendChild(el("span", { class: "muted" }, L(" · МКБ-10 ") + i.icd10));
           ul.appendChild(li);
         });
         d.appendChild(ul);
       });
-      d.appendChild(el("div", { class: "note" }, "документ №" + docId));
+      d.appendChild(el("div", { class: "note" }, docRef(docId, true)));
       root.appendChild(d);
     });
   }

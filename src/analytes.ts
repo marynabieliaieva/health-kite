@@ -16,11 +16,11 @@ export const ANALYTES: AnalyteInfo[] = [
   { id: "rbc", aliases: ["эритроцит", "еритроцит", "erythrocyte", "erytrocyt", "rbc", "ery"], units: { "10^12/l": [1, 9] } },
   { id: "wbc", aliases: ["лейкоцит", "leukocyte", "leukocyt", "wbc", "leu", "white blood"], units: { "10^9/l": [0.3, 150] } },
   { id: "plt", aliases: ["тромбоцит", "platelet", "trombocyt", "plt", "trombo"], units: { "10^9/l": [5, 2000] } },
-  { id: "hct", aliases: ["гематокрит", "hematocrit", "hematokrit", "hct", "htk"], units: { "%": [10, 75], "l/l": [0.1, 0.75], "1": [0.1, 0.75], "1/1": [0.1, 0.75] } },
+  { id: "hct", aliases: ["гематокрит", "hematocrit", "hematokrit", "hct", "htk", "htc"], units: { "%": [10, 75], "l/l": [0.1, 0.75], "1": [0.1, 0.75], "1/1": [0.1, 0.75] } },
   { id: "mcv", aliases: ["mcv", "средний объем эритроцит", "середній об", "stredni objem", "str.obj.erytr", "obj.ery"], units: { fl: [50, 140] } },
   { id: "mch", aliases: ["mch", "среднее содержание гемоглобина", "середній вміст гемоглобіну", "barvivo erytr", "bar.k.ery"], units: { pg: [10, 50] } },
   { id: "mchc", aliases: ["mchc", "средняя концентрация гемоглобина", "середня концентрація гемоглобіну", "str.barev.konc", "st.bar.k"], units: { "g/l": [200, 450], "g/dl": [20, 45], "kg/l": [0.2, 0.45] } },
-  { id: "rdw", aliases: ["rdw", "krivka rdw", "ery.krivka"], units: { "%": [5, 40] } },
+  { id: "rdw", aliases: ["rdw", "krivka rdw", "ery.krivka"], units: { "%": [5, 40], "1": [0.05, 0.4] } },
   { id: "esr", aliases: ["соэ", "шое", "esr", "скорость оседания", "швидкість осідання", "sedimentace", "fw "], units: { "mm/h": [0, 150] } },
   { id: "neut_pct", aliases: ["нейтрофил", "нейтрофіл", "neutrophil", "neutrofil", "neutr", "neu"], units: { "%": [0, 100], "1": [0, 1], "10^9/l": [0, 100] }, differential: true },
   { id: "lymph_pct", aliases: ["лимфоцит", "лімфоцит", "lymphocyte", "lymfocyt", "lymf", "lym"], units: { "%": [0, 100], "1": [0, 1], "10^9/l": [0, 100] }, differential: true },
@@ -31,17 +31,21 @@ export const ANALYTES: AnalyteInfo[] = [
   { id: "baso_pct", aliases: ["базофил", "базофіл", "basophil", "bazofil", "basofil", "bas"], units: { "%": [0, 100], "1": [0, 1], "10^9/l": [0, 100] }, differential: true },
   // Metabolism
   { id: "glucose", aliases: ["глюкоза", "glucose", "glukoza", "gluk", "glu"], units: { "mmol/l": [0.5, 50], "mg/dl": [10, 900] } },
-  { id: "hba1c", aliases: ["гликированный", "глікований", "hba1c", "a1c", "glykovany"], units: { "%": [2, 20], "mmol/mol": [10, 200] } },
+  { id: "hba1c", aliases: ["гликированный", "глікований", "hba1c", "a1c", "glykovany", "glyk.hemoglobin", "glyk. hemoglobin"], units: { "%": [2, 20], "mmol/mol": [10, 200] } },
   { id: "chol", aliases: ["холестерин общий", "холестерин загальний", "total cholesterol", "~холестерин", "cholesterol celkovy", "~cholesterol"], units: { "mmol/l": [1, 20], "mg/dl": [40, 800] } },
   { id: "chol_hdl", aliases: ["chol/hdl", "cholesterol/hdl", "chol / hdl", "коэффициент атерогенности", "коефіцієнт атерогенності"], units: { "1": [0, 30] } },
-  { id: "aip", aliases: ["aterogenni index plasmy", "atherogenic index of plasma", "индекс атерогенности плазмы"], units: { "1": [-3, 3] } },
+  { id: "aip", aliases: ["aterogenni index plasmy", "aterogenni index plazmy", "atherogenic index of plasma", "индекс атерогенности плазмы"], units: { "1": [-3, 3] } },
   { id: "non_hdl", aliases: ["non hdl", "non-hdl", "nonhdl", "не-лпвп", "не лпвп"], units: { "mmol/l": [0.1, 20], "mg/dl": [5, 800] } },
   { id: "ldl_hdl", aliases: ["ldl/hdl", "ldl / hdl"], units: { "1": [0, 20] } },
   { id: "hdl", aliases: ["лпвп", "лпвщ", "hdl"], units: { "mmol/l": [0.1, 5], "mg/dl": [5, 200] } },
   { id: "ldl", aliases: ["лпнп", "лпнщ", "ldl"], units: { "mmol/l": [0.1, 15], "mg/dl": [5, 600] } },
   { id: "tg", aliases: ["триглицерид", "тригліцерид", "triglycerid", "triacylglycerol", "tag"], units: { "mmol/l": [0.1, 50], "mg/dl": [10, 4000] } },
   { id: "creat", aliases: ["креатинин", "креатинін", "creatinin", "kreatinin", "krea"], units: { "umol/l": [10, 2000], "mg/dl": [0.1, 25] } },
-  { id: "egfr", aliases: ["odhad gf", "ckd-epi", "gf ckd", "gf-mdrd", "mdrd", "gl.filtr", "glomerul", "скф", "egfr"], units: { "ml/s/1,73m2": [0.05, 5], "ml/s": [0.05, 5], "ml/min/1,73m2": [3, 300], "ml/min": [3, 300] } },
+  { id: "egfr", aliases: ["odhad gf", "ckd-epi", "ckd - epi", "mdrd (", "gf ckd", "gf-mdrd", "mdrd", "gl.filtr", "glomerul", "скф", "egfr"], units: { "ml/s/1,73m2": [0.05, 5], "ml/s": [0.05, 5], "ml/min/1,73m2": [3, 300], "ml/min": [3, 300] } },
+  // Urine albumin and protein per creatinine: "Index albumin/kreatinin (ACR)" is not creatinine.
+  { id: "acr", aliases: ["albumin/kreatinin", "albumin / kreatinin", "(acr)", "alb/krea", "альбумин/креатинин", "альбумін/креатинін"], units: { "mg/mmol": [0, 500], "mg/g": [0, 5000], "g/mol": [0, 5000] } },
+  { id: "pcr", aliases: ["m-tp / kreatinin", "m-tp/kreatinin", "(pcr)", "bilk/u_krea", "белок/креатинин", "білок/креатинін"], units: { "1": [0, 5000], "g/mol": [0, 5000], "mg/mmol": [0, 5000] } },
+  { id: "u_alb", aliases: ["albumin (mau)", "albuminurie", "mikroalbumin", "микроальбумин", "мікроальбумін"], units: { "mg/l": [0, 5000] } },
   { id: "urea", aliases: ["мочевина", "сечовина", "urea", "mocovina"], units: { "mmol/l": [0.5, 60] } },
   { id: "uric", aliases: ["мочевая кислота", "сечова кислота", "uric acid", "kyselina mocova", "kys.mocova", "kys. mocova"], units: { "umol/l": [50, 1500] } },
   // Liver — Czech labs report enzymes in µkat/l (1 µkat/l ≈ 60 U/l)
@@ -49,13 +53,15 @@ export const ANALYTES: AnalyteInfo[] = [
   { id: "ast", aliases: ["аст", "ast", "аспартатаминотрансфераза", "аспартатамінотрансфераза", "aspartat"], units: { "u/l": [1, 5000], "ukat/l": [0.02, 80] } },
   { id: "ggt", aliases: ["ггт", "ggt", "gmt", "гамма-глутамил", "gama-glutamyl"], units: { "u/l": [1, 5000], "ukat/l": [0.02, 80] } },
   { id: "alp", aliases: ["щелочная фосфатаза", "лужна фосфатаза", "alp", "alkalicka fosfataza", "alkal.fosfataza", "alkal. fosfataza", "alkaline phosphatase"], units: { "u/l": [5, 5000], "ukat/l": [0.1, 80] } },
+  { id: "ck", aliases: ["kreatinkinas", "kreatinkinaz", "креатинкиназ", "креатинкіназ", "creatine kinase", "ck"], units: { "u/l": [1, 100000], "ukat/l": [0.02, 2000] } },
+  { id: "ld", aliases: ["laktatdehydrogen", "lactate dehydrogenase", "лдг", "ldh", "ld"], units: { "u/l": [10, 20000], "ukat/l": [0.2, 300] } },
   { id: "bili_total", aliases: ["билирубин общий", "білірубін загальний", "total bilirubin", "~билирубин", "~білірубін", "bilirubin celkovy", "~bilirubin"], units: { "umol/l": [1, 700], "mg/dl": [0.05, 40] } },
   { id: "bili_direct", aliases: ["прямой билирубин", "прямий білірубін", "direct bilirubin", "conjugated bilirubin", "bil.konjug", "bilirubin konjug", "bilirubin prim"], units: { "umol/l": [0, 500], "mg/dl": [0, 30] } },
   { id: "protein_total", aliases: ["общий белок", "загальний білок", "total protein", "celkova bilkovina", "celk. bilkovina", "celk.bilkovina"], units: { "g/l": [20, 150] } },
   // Iron, vitamins, inflammation
   { id: "transferrin", aliases: ["трансферрин", "трансферин", "transferin", "transferrin"], units: { "g/l": [0.5, 8] } },
-  { id: "tsat", aliases: ["насыщение трансферрина", "насичення трансферину", "saturace transferinu", "transferrin saturation", "tsat"], units: { "%": [1, 100], "1": [0.01, 1] } },
-  { id: "tibc", aliases: ["ожсс", "celkova vazebna kapacita", "total iron binding", "tibc"], units: { "umol/l": [20, 150] } },
+  { id: "tsat", aliases: ["насыщение трансферрина", "насичення трансферину", "saturace transferinu", "saturace transf", "saturace fe", "transferrin saturation", "tsat"], units: { "%": [1, 100], "1": [0.01, 1] } },
+  { id: "tibc", aliases: ["ожсс", "celkova vazebna kapacita", "celkova vaz.kap", "total iron binding", "tibc"], units: { "umol/l": [20, 150] } },
   { id: "uibc", aliases: ["лжсс", "volna vazebna kapacita", "uibc"], units: { "umol/l": [5, 120] } },
   { id: "stfr_index", aliases: ["stfr/log"], units: { "1": [0.1, 10] } },
   { id: "stfr", aliases: ["stfr", "растворимый рецептор трансферрина"], units: { "mg/l": [0.3, 20] } },
@@ -65,9 +71,10 @@ export const ANALYTES: AnalyteInfo[] = [
   { id: "b12", aliases: ["b12", "в12", "кобаламин", "кобаламін", "kobalamin"], units: { "pg/ml": [50, 3000], "pmol/l": [30, 2200] } },
   { id: "folate", aliases: ["фолиевая", "фолієва", "folat", "kyselina listova", "kys. listova", "kys.listova"], units: { "nmol/l": [1, 100], "ng/ml": [0.5, 50] } },
   { id: "rf", aliases: ["ревматоидный фактор", "ревматоїдний фактор", "rheumatoid factor", "revmat", "revm. faktor", "revm faktor"], units: { "ku/l": [0, 3000], "iu/ml": [0, 3000], "u/ml": [0, 3000] } },
-  { id: "pdw", aliases: ["pdw"], units: { fl: [5, 30], "%": [5, 30] } },
+  { id: "pdw", aliases: ["pdw"], units: { fl: [5, 30], "%": [5, 30], "1": [5, 30] } },
   { id: "mpv", aliases: ["mpv"], units: { fl: [5, 20] } },
-  { id: "crp", aliases: ["срб", "с-реактивный", "с-реактивний", "crp"], units: { "mg/l": [0, 500] } },
+  { id: "crp", aliases: ["срб", "с-реактивный", "с-реактивний", "c-reaktivni", "crp"], units: { "mg/l": [0, 500] } },
+  { id: "ntprobnp", aliases: ["nt-probnp", "ntprobnp", "nt-pro bnp", "nt-pro-bnp"], units: { "ng/l": [1, 100000], "pg/ml": [1, 100000] } },
   { id: "ddimer", aliases: ["d-dimer", "d-димер", "д-димер", "d dimer"], units: { "mgfeu/l": [0, 100], "ugfeu/l": [0, 100000], "mg/l": [0, 100], "ug/l": [0, 100000] } },
   // Thyroid
   { id: "tsh", aliases: ["ттг", "tsh", "тиреотроп", "tyreotropin"], units: { "miu/l": [0.001, 200], "uiu/ml": [0.001, 200], "mu/l": [0.001, 200] } },
@@ -128,8 +135,8 @@ function foldUkr(s: string): string {
 export function findAnalyte(name: string, unit?: string | null): AnalyteInfo | null {
   // Urine tests ("U_Erytrocyty", "U-ERY") are not the blood analytes with the same name.
   if (/^\s*u[_-]/i.test(name)) return null;
-  // Urine sediment counts: "Erytrocyty 10,0 elem./1µl", "… /HPF", "… v zorném poli".
-  if (unit && /elem|hpf|zorn/i.test(unit)) return null;
+  // Urine sediment counts: "Erytrocyty 10,0 elem./1µl", "12 počet/µl", "… /HPF", "… v zorném poli".
+  if (unit && /elem|hpf|zorn|po[čc]et/i.test(unit)) return null;
   return matchAnalyte(name, false) ?? matchAnalyte(name, true);
 }
 

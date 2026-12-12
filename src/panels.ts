@@ -9,6 +9,8 @@ export interface PanelDef {
   title: string;
   /** What the group is about, in plain words. */
   about: string;
+  /** Czech title and description (the «Čeština» switch). */
+  cs: { title: string; about: string };
   members: string[]; // analyte ids, in display order
 }
 
@@ -16,26 +18,33 @@ export const PANELS: PanelDef[] = [
   {
     id: "iron", title: "Железо и анемия",
     about: "Хватает ли организму железа и гемоглобина: гемоглобин и эритроциты показывают результат, ферритин — запасы железа, железо и насыщение трансферрина — сколько его переносится сейчас.",
+    cs: { title: "Železo a chudokrevnost", about: "Má tělo dost železa a hemoglobinu: hemoglobin a erytrocyty ukazují výsledek, feritin zásoby železa, železo a saturace transferinu — kolik se ho právě přenáší." },
     members: ["hgb", "rbc", "hct", "mcv", "mch", "mchc", "rdw", "ferritin", "iron", "tsat", "transferrin", "tibc", "uibc", "stfr", "stfr_index", "b12", "folate"],
   },
   {
     id: "thyroid", title: "Щитовидная железа",
     about: "ТТГ — сигнал гипофиза щитовидной железе; Т4 и Т3 — её гормоны; антитела к ТПО — признак аутоиммунного процесса.",
+    cs: { title: "Štítná žláza", about: "TSH je signál z hypofýzy pro štítnou žlázu; T4 a T3 jsou její hormony; protilátky proti TPO ukazují na autoimunitní proces." },
     members: ["tsh", "ft4", "ft3", "atpo"],
   },
   {
     id: "lipids", title: "Холестерин и жиры",
     about: "LDL — «плохой» холестерин, HDL — «хороший», non-HDL — всё, кроме хорошего; триглицериды — жиры крови. Индексы посчитаны программой из этих значений.",
+    cs: { title: "Cholesterol a tuky", about: "LDL je „špatný“ cholesterol, HDL „dobrý“, non-HDL — všechno kromě dobrého; triglyceridy jsou tuky v krvi. Indexy spočítal program z těchto hodnot." },
     members: ["chol", "ldl", "hdl", "non_hdl", "tg", "chol_hdl", "ldl_hdl", "aip"],
   },
   {
     id: "inflammation", title: "Лейкоциты и воспаление",
     about: "Лейкоциты и их виды подсказывают характер воспаления: нейтрофилы чаще растут при бактериальном, лимфоциты — при вирусном, эозинофилы — при аллергии и паразитах; СРБ и СОЭ — общие маркеры воспаления. NLR — соотношение нейтрофилов и лимфоцитов, посчитано программой.",
+    cs: { title: "Leukocyty a zánět", about: "Leukocyty a jejich druhy napovídají povaze zánětu: neutrofily rostou spíše při bakteriálním, lymfocyty při virovém, eozinofily při alergii a parazitech; CRP a sedimentace jsou obecné ukazatele zánětu. NLR je poměr neutrofilů a lymfocytů, spočítal program." },
     members: ["wbc", "neut_pct", "lymph_pct", "mono_pct", "eos_pct", "baso_pct", "crp", "esr", "ddimer"],
   },
-  { id: "liver", title: "Печень", about: "Ферменты печени (АЛТ, АСТ, ГГТ, ЩФ) и билирубин.", members: ["alt", "ast", "ggt", "alp", "bili_total", "bili_direct", "protein_total"] },
-  { id: "kidney", title: "Почки", about: "Креатинин, мочевина и посчитанная лабораторией скорость фильтрации (eGFR).", members: ["creat", "urea", "egfr", "uric"] },
-  { id: "glucose", title: "Сахар", about: "Глюкоза натощак и гликированный гемоглобин (средний сахар за 2–3 месяца).", members: ["glucose", "hba1c"] },
+  { id: "liver", title: "Печень", about: "Ферменты печени (АЛТ, АСТ, ГГТ, ЩФ) и билирубин.",
+    cs: { title: "Játra", about: "Jaterní enzymy (ALT, AST, GGT, ALP) a bilirubin." }, members: ["alt", "ast", "ggt", "alp", "bili_total", "bili_direct", "protein_total"] },
+  { id: "kidney", title: "Почки", about: "Креатинин, мочевина и посчитанная лабораторией скорость фильтрации (eGFR).",
+    cs: { title: "Ledviny", about: "Kreatinin, urea a glomerulární filtrace (eGFR) spočítaná laboratoří." }, members: ["creat", "urea", "egfr", "uric"] },
+  { id: "glucose", title: "Сахар", about: "Глюкоза натощак и гликированный гемоглобин (средний сахар за 2–3 месяца).",
+    cs: { title: "Cukr", about: "Glukóza nalačno a glykovaný hemoglobin (průměrná hladina cukru za 2–3 měsíce)." }, members: ["glucose", "hba1c"] },
 ];
 
 /** Russian names for summaries. */
@@ -48,6 +57,19 @@ export const RU: Record<string, string> = {
   alt: "АЛТ", ast: "АСТ", ggt: "ГГТ", alp: "щелочная фосфатаза", bili_total: "билирубин общий", bili_direct: "билирубин прямой", protein_total: "общий белок",
   creat: "креатинин", urea: "мочевина", egfr: "скорость фильтрации (eGFR)", uric: "мочевая кислота", glucose: "глюкоза", hba1c: "гликированный гемоглобин",
 };
+
+/** Czech names for summaries. */
+export const CS: Record<string, string> = {
+  hgb: "hemoglobin", rbc: "erytrocyty", hct: "hematokrit", mcv: "objem erytrocytu (MCV)", mch: "hemoglobin v erytrocytu (MCH)", mchc: "MCHC", rdw: "RDW",
+  ferritin: "feritin", iron: "železo", tsat: "saturace transferinu", transferrin: "transferin", tibc: "celková vazebná kapacita železa", uibc: "volná vazebná kapacita železa", stfr: "sTfR", stfr_index: "sTfR/log feritin",
+  b12: "vitamin B12", folate: "kyselina listová", tsh: "TSH", ft4: "volný T4", ft3: "volný T3", atpo: "protilátky proti TPO",
+  chol: "celkový cholesterol", ldl: "LDL („špatný“)", hdl: "HDL („dobrý“)", non_hdl: "non-HDL", tg: "triglyceridy", chol_hdl: "celkový/HDL", ldl_hdl: "LDL/HDL", aip: "aterogenní index",
+  wbc: "leukocyty", neut_pct: "neutrofily", lymph_pct: "lymfocyty", mono_pct: "monocyty", eos_pct: "eozinofily", baso_pct: "bazofily", crp: "CRP", esr: "sedimentace", ddimer: "D-dimer",
+  alt: "ALT", ast: "AST", ggt: "GGT", alp: "alkalická fosfatáza", bili_total: "celkový bilirubin", bili_direct: "přímý bilirubin", protein_total: "celková bílkovina",
+  creat: "kreatinin", urea: "urea", egfr: "glomerulární filtrace (eGFR)", uric: "kyselina močová", glucose: "glukóza", hba1c: "glykovaný hemoglobin",
+};
+
+export type Lang = "ru" | "cs";
 
 // ---------- computed indices ----------
 
@@ -137,7 +159,8 @@ export interface PanelSummary {
 
 const fmtDate = (iso: string) => iso.split("-").reverse().join(".");
 
-export function summarizePanels(series: DashSeries[], computed: DashSeries[]): PanelSummary[] {
+export function summarizePanels(series: DashSeries[], computed: DashSeries[], lang: Lang = "ru"): PanelSummary[] {
+  const cs = lang === "cs";
   return PANELS.map((panel) => {
     const members = series
       .filter((s) => s.analyte_id && panel.members.includes(s.analyte_id))
@@ -148,24 +171,36 @@ export function summarizePanels(series: DashSeries[], computed: DashSeries[]): P
       const pts = s.points.filter((p) => p.value !== null || p.text);
       const last = pts[pts.length - 1];
       if (!last) continue;
-      const name = RU[s.analyte_id!] ?? s.name;
+      const name = (cs ? CS : RU)[s.analyte_id!] ?? s.name;
       const unit = s.unit ? ` ${s.unit}` : "";
+      const dir = (o: "high" | "low") => (o === "high" ? (cs ? "nad" : "выше") : (cs ? "pod" : "ниже"));
       if (last.out) {
         const prev = pts.length > 1 ? pts[pts.length - 2] : null;
         findings.push({
           level: "out",
-          text: `${name}: ${last.out === "high" ? "выше" : "ниже"} нормы — ${last.text}${unit} (${fmtDate(last.date)})${prev ? `, до этого ${prev.text} (${fmtDate(prev.date)})${prev.out ? ", тоже вне нормы" : ""}` : ""}`,
+          text: cs
+            ? `${name}: ${dir(last.out)} normou — ${last.text}${unit} (${fmtDate(last.date)})${prev ? `, předtím ${prev.text} (${fmtDate(prev.date)})${prev.out ? ", také mimo normu" : ""}` : ""}`
+            : `${name}: ${dir(last.out)} нормы — ${last.text}${unit} (${fmtDate(last.date)})${prev ? `, до этого ${prev.text} (${fmtDate(prev.date)})${prev.out ? ", тоже вне нормы" : ""}` : ""}`,
         });
       } else if (pts.some((p) => p.out)) {
         const lastOut = [...pts].reverse().find((p) => p.out)!;
-        findings.push({ level: "trend", text: `${name}: ${fmtDate(last.date)} в норме (${last.text}${unit}), но ${fmtDate(lastOut.date)} был ${lastOut.out === "high" ? "выше" : "ниже"} нормы (${lastOut.text})` });
+        findings.push({
+          level: "trend",
+          text: cs
+            ? `${name}: ${fmtDate(last.date)} v normě (${last.text}${unit}), ale ${fmtDate(lastOut.date)} byl ${dir(lastOut.out!)} normou (${lastOut.text})`
+            : `${name}: ${fmtDate(last.date)} в норме (${last.text}${unit}), но ${fmtDate(lastOut.date)} был ${dir(lastOut.out!)} нормы (${lastOut.text})`,
+        });
       }
     }
-    if (findings.length === 0 && members.length) findings.push({ level: "ok", text: `Показатели группы (${members.length}) в последних анализах — в пределах норм бланков.` });
+    if (findings.length === 0 && members.length) {
+      findings.push({ level: "ok", text: cs
+        ? `Ukazatele skupiny (${members.length}) jsou v posledních rozborech v mezích norem z laboratorních zpráv.`
+        : `Показатели группы (${members.length}) в последних анализах — в пределах норм бланков.` });
+    }
     return {
       id: panel.id,
-      title: panel.title,
-      about: panel.about,
+      title: cs ? panel.cs.title : panel.title,
+      about: cs ? panel.cs.about : panel.about,
       status: members.length === 0 ? "nodata" : findings.some((f) => f.level !== "ok") ? "attention" : "ok",
       findings,
       keys: [...members.map((s) => s.key), ...calc.map((c) => c.key)],
@@ -232,4 +267,145 @@ export function historyGroups(rows: ItemRow[], section: string, ru: Record<strin
   }
   for (const g of groups.values()) g.entries.sort((x, y) => y.date.localeCompare(x.date));
   return [...groups.values()].sort((a, b) => b.last.localeCompare(a.last));
+}
+
+// ---------- actual drug scheme (from the latest medication list) ----------
+
+export interface CurrentDrug {
+  /** As written in the document ("Letrox", "Atoris"), not the catalog name. */
+  drug: string;
+  dose: string | null;
+  /** First and latest date the drug was written in a medication list. */
+  since: string;
+  last: string;
+  doc: number;
+  who: string | null;
+  quote: string;
+  /** The previous different dose, when the dose was changed: where it was seen last. */
+  prev_dose: { dose: string; date: string } | null;
+}
+
+export interface MedsNow {
+  /** Date of the latest document that has a medication list; null when there is none. */
+  as_of: string | null;
+  doc: number | null;
+  current: CurrentDrug[];
+  /** Written earlier, not in the latest list. */
+  earlier: { drug: string; dose: string | null; last: string; doc: number }[];
+}
+
+const stripAccents = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "");
+const drugKey = (d: string) => stripAccents(d).toLowerCase().trim().split(/[\s/(,]+/)[0] ?? "";
+/** "ATORIS" → "Atoris"; mixed case is kept. */
+const drugName = (d: string) => {
+  const t = d.trim();
+  return t === t.toUpperCase() ? t.charAt(0) + t.slice(1).toLowerCase() : t;
+};
+/** "10MG 1-0-0" → "10 mg 1-0-0"; only the unit is lowered. */
+const doseText = (d: string | null) => (d ? d.trim().replace(/(\d)\s*(MG|UG|G|ML|MCG|IU|IJ)\b/g, (_m, n: string, u: string) => `${n} ${u.toLowerCase()}`) : null);
+
+/**
+ * What the patient takes now, as far as the documents show: the drugs of the LATEST medication list (the
+ * newest date that has one), each with its dose as written. Drugs seen before but absent from that list go to `earlier`.
+ */
+export function currentMedications(items: DashItem[]): MedsNow {
+  // only lines where the reading named a drug (a free sentence like "trvale pouze vitamíny" is not a drug)
+  const meds = items.filter((i) => i.section === "medication" && i.drug);
+  if (!meds.length) return { as_of: null, doc: null, current: [], earlier: [] };
+  const nameOf = (i: DashItem) => i.drug ?? "";
+  const asOf = meds.map((i) => i.date).sort().pop()!;
+  const latestDocs = meds.filter((i) => i.date === asOf);
+  const doc = Math.max(...latestDocs.map((i) => i.doc));
+  const history = new Map<string, DashItem[]>();
+  for (const i of [...meds].sort((a, b) => a.date.localeCompare(b.date) || a.doc - b.doc)) {
+    const k = drugKey(nameOf(i));
+    if (!k) continue;
+    (history.get(k) ?? history.set(k, []).get(k)!).push(i);
+  }
+  const current: CurrentDrug[] = [];
+  const earlier: MedsNow["earlier"] = [];
+  for (const [k, list] of history) {
+    const last = list[list.length - 1];
+    if (last.date === asOf) {
+      let prev: CurrentDrug["prev_dose"] = null;
+      for (let n = list.length - 2; n >= 0; n--) {
+        if (list[n].dose && last.dose && differentDose(list[n].dose!, last.dose)) { prev = { dose: doseText(list[n].dose)!, date: list[n].date }; break; }
+      }
+      current.push({ drug: drugName(nameOf(last)), dose: doseText(last.dose), since: list[0].date, last: last.date, doc: last.doc, who: last.who, quote: last.quote, prev_dose: prev });
+    } else {
+      earlier.push({ drug: drugName(nameOf(last)), dose: doseText(last.dose), last: last.date, doc: last.doc });
+    }
+    void k;
+  }
+  current.sort((a, b) => a.drug.localeCompare(b.drug));
+  earlier.sort((a, b) => b.last.localeCompare(a.last) || a.drug.localeCompare(b.drug));
+  return { as_of: asOf, doc, current, earlier };
+}
+const drugDoseKey = (d: string) => d.toLowerCase().replace(/\s+/g, "");
+/** Two dose texts are different doses unless one only abbreviates the other ("1-0-0" vs "100mg 1-0-0"). */
+const differentDose = (a: string, b: string) => {
+  const x = drugDoseKey(a), y = drugDoseKey(b);
+  return !(x === y || x.includes(y) || y.includes(x));
+};
+
+// ---------- blood pressure, height, weight, BMI (from the examination texts) ----------
+
+export interface VitalRow {
+  date: string;
+  doc: number;
+  bp: string | null;
+  pulse: number | null;
+  height: number | null;
+  weight: number | null;
+  /** BMI as printed, else computed from weight and height. */
+  bmi: number | null;
+  bmi_calc: boolean;
+  /** Height taken from the nearest other examination (this one did not print it). */
+  height_borrowed: boolean;
+}
+
+const num = (s: string) => parseFloat(s.replace(",", "."));
+const within = (v: number, lo: number, hi: number) => (v >= lo && v <= hi ? v : null);
+
+/** Everything the examination lines say about pressure, pulse, height, weight and BMI, one row per document and date, newest first. */
+export function vitalsFromItems(items: DashItem[]): VitalRow[] {
+  const rows = new Map<string, VitalRow & { _bmiPrinted: boolean }>();
+  for (const i of items) {
+    const q = i.quote;
+    const bp = /(?:\bTK\b|\btlak\b|krevn[ií]\s+tlak|давлен\w*|\bтиск\b|\bBP\b)\s*[:=]?\s*~?\s*(\d{2,3})\s*\/\s*(\d{2,3})/i.exec(q);
+    const pulse = /\bP\b\s*:?\s*~?\s*(\d{2,3})/.exec(q) ?? /(?:puls|пульс\w*)\s*:?\s*~?\s*(\d{2,3})/i.exec(q);
+    const height = /(?:výška|vyska|рост|зріст|height)\s*:?\s*~?\s*(\d{2,3}(?:[.,]\d+)?)/i.exec(q);
+    const weight = /(?:váha|vaha|hmotnost|вес|вага|масса тела|weight)\s*:?\s*~?\s*(\d{2,3}(?:[.,]\d+)?)\s*(?:kg|кг)/i.exec(q);
+    const bmi = /(?:BMI|ИМТ)\s*:?\s*~?\s*(\d{2}(?:[.,]\d+)?)/i.exec(q);
+    const sys = bp ? within(+bp[1], 60, 260) : null, dia = bp ? within(+bp[2], 30, 160) : null;
+    const v = {
+      bp: sys !== null && dia !== null && sys > dia ? `${sys}/${dia}` : null,
+      pulse: pulse ? within(+pulse[1], 30, 220) : null,
+      height: height ? within(num(height[1]), 100, 230) : null,
+      weight: weight ? within(num(weight[1]), 20, 300) : null,
+      bmi: bmi ? within(num(bmi[1]), 10, 70) : null,
+    };
+    if (v.bp === null && v.pulse === null && v.height === null && v.weight === null && v.bmi === null) continue;
+    const key = `${i.date}|${i.doc}`;
+    const r = rows.get(key) ?? { date: i.date, doc: i.doc, bp: null, pulse: null, height: null, weight: null, bmi: null, bmi_calc: false, height_borrowed: false, _bmiPrinted: false };
+    r.bp ??= v.bp; r.pulse ??= v.pulse; r.height ??= v.height; r.weight ??= v.weight;
+    if (v.bmi !== null && !r._bmiPrinted) { r.bmi = v.bmi; r._bmiPrinted = true; }
+    rows.set(key, r);
+  }
+  const list = [...rows.values()];
+  const withHeight = list.filter((r) => r.height !== null);
+  const day = (d: string) => Date.parse(`${d}T00:00:00Z`);
+  for (const r of list) {
+    if (r.height === null && r.weight !== null && !r._bmiPrinted && withHeight.length) {
+      const near = withHeight.reduce((a, b) => (Math.abs(day(b.date) - day(r.date)) < Math.abs(day(a.date) - day(r.date)) ? b : a));
+      r.height = near.height; r.height_borrowed = true;
+    }
+    if (!r._bmiPrinted && r.weight !== null && r.height !== null) {
+      r.bmi = Math.round((r.weight / (r.height / 100) ** 2) * 10) / 10;
+      r.bmi_calc = true;
+    }
+  }
+  return list
+    .map(({ _bmiPrinted, ...r }) => (void _bmiPrinted, r))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.doc - a.doc);
 }

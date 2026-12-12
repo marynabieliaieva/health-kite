@@ -91,8 +91,8 @@ export const ZOOM_EARLY = `<script>(function () { try {
   document.documentElement.style.zoom = String(z);
 } catch (e) {} })();</script>`;
 export const ZOOM_SNIPPET = `<div id="hk-zoom" style="position:fixed;right:8px;top:8px;z-index:9999;display:flex;gap:6px;font:14px system-ui,sans-serif">
-<button type="button" data-z="-1" aria-label="Мельче" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A−</button>
-<button type="button" data-z="1" aria-label="Крупнее" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A+</button>
+<button type="button" data-z="-1" aria-label="Мельче" data-cs-aria="Menší" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A−</button>
+<button type="button" data-z="1" aria-label="Крупнее" data-cs-aria="Větší" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:4px 10px;font:inherit;cursor:pointer">A+</button>
 </div>
 <script>
 (function () {
@@ -156,6 +156,31 @@ export const ZOOM_SNIPPET = `<div id="hk-zoom" style="position:fixed;right:8px;t
 })();
 </script>`;
 
+/**
+ * Language of the site: Russian by default, Czech when «Čeština» was chosen (remembered on this device, the same key
+ * as in the overview). Elements with data-cs / data-cs-ph / data-cs-aria carry the Czech text.
+ */
+export const LANG_KEY = "health-kite-lang";
+export const LANG_SNIPPET = `<script>(function () {
+  var cs = false; try { cs = localStorage.getItem("${LANG_KEY}") === "cs"; } catch (e) {}
+  if (cs) {
+    document.documentElement.lang = "cs";
+    document.querySelectorAll("[data-cs]").forEach(function (e) { e.textContent = e.getAttribute("data-cs"); });
+    document.querySelectorAll("[data-cs-ph]").forEach(function (e) { e.setAttribute("placeholder", e.getAttribute("data-cs-ph")); });
+    document.querySelectorAll("[data-cs-aria]").forEach(function (e) { e.setAttribute("aria-label", e.getAttribute("data-cs-aria")); });
+    document.title = document.documentElement.getAttribute("data-cs-title") || document.title;
+  }
+  var sw = document.getElementById("hk-lang");
+  if (sw) sw.querySelectorAll("button").forEach(function (b) {
+    if ((b.dataset.l === "cs") === cs) b.style.background = "#333";
+    b.onclick = function () { try { localStorage.setItem("${LANG_KEY}", b.dataset.l); } catch (e) {} location.reload(); };
+  });
+})();</script>`;
+const LANG_SWITCH = `<div id="hk-lang" style="position:fixed;left:8px;top:8px;z-index:9999;display:flex;gap:0;font:13px system-ui,sans-serif">
+<button type="button" data-l="ru" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-radius:999px 0 0 999px;padding:3px 10px;font:inherit;cursor:pointer">Русский</button>
+<button type="button" data-l="cs" style="background:#191919;color:#efefef;border:1px solid rgba(255,255,255,.2);border-left:0;border-radius:0 999px 999px 0;padding:3px 10px;font:inherit;cursor:pointer">Čeština</button>
+</div>`;
+
 const HEAD = (title: string) =>
   `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
   `<meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title>${ZOOM_EARLY}<style>${STYLE}</style></head>`;
@@ -164,11 +189,11 @@ const HEAD = (title: string) =>
 export function siteIndex(numbers: string[], builtAt: string): string {
   const sorted = [...numbers].sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
   return `${HEAD("health-kite")}<body><main>
-<h1>Пациенты</h1>
-<div class="muted">По номеру. Сводка каждого пациента зашифрована и открывается паролем.</div>
-<div class="list">${sorted.map((n) => `<a class="pat" href="p/${esc(n)}/"><span class="num">№ ${esc(n)}</span><span class="muted">🔒 вход</span></a>`).join("")}</div>
-<p class="muted" style="font-size:13px;margin-top:24px">Обновлено ${esc(builtAt)}</p>
-</main>${ZOOM_SNIPPET}</body></html>`;
+<h1 data-cs="Pacienti">Пациенты</h1>
+<div class="muted" data-cs="Podle čísla. Přehled každého pacienta je zašifrován a otevírá se heslem.">По номеру. Сводка каждого пациента зашифрована и открывается паролем.</div>
+<div class="list">${sorted.map((n) => `<a class="pat" href="p/${esc(n)}/"><span class="num">№ ${esc(n)}</span><span class="muted" data-cs="🔒 vstup">🔒 вход</span></a>`).join("")}</div>
+<p class="muted" style="font-size:13px;margin-top:24px"><span data-cs="Aktualizováno">Обновлено</span> ${esc(builtAt)}</p>
+</main>${LANG_SWITCH}${ZOOM_SNIPPET}${LANG_SNIPPET}</body></html>`;
 }
 
 /**
@@ -178,27 +203,29 @@ export function siteIndex(numbers: string[], builtAt: string): string {
 export function sitePatientPage(number: string, env: Envelope): string {
   const data = JSON.stringify(env).replace(/</g, "\\u003c");
   return `${HEAD(`№ ${number}`)}<body><main>
-<a href="../../" style="color:var(--accent);text-decoration:none">← Все пациенты</a>
+<a href="../../" style="color:var(--accent);text-decoration:none" data-cs="← Všichni pacienti">← Все пациенты</a>
 <h1>№ ${esc(number)} 🔒</h1>
-<div class="muted">Сводка зашифрована. Введите пароль — она расшифруется только на этом устройстве.</div>
+<div class="muted" data-cs="Přehled je zašifrován. Zadejte heslo — rozšifruje se pouze na tomto zařízení.">Сводка зашифрована. Введите пароль — она расшифруется только на этом устройстве.</div>
 <form id="f">
   <div class="pwrow">
-    <input type="password" id="pw" placeholder="Пароль" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" autofocus required>
-    <button type="button" class="eye" id="eye" aria-label="Показать пароль" aria-pressed="false">👁</button>
+    <input type="password" id="pw" placeholder="Пароль" data-cs-ph="Heslo" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" autofocus required>
+    <button type="button" class="eye" id="eye" aria-label="Показать пароль" data-cs-aria="Zobrazit heslo" aria-pressed="false">👁</button>
   </div>
   <div class="error" id="err" hidden></div>
-  <button id="ok" type="submit">Открыть</button>
+  <button id="ok" type="submit" data-cs="Otevřít">Открыть</button>
 </form>
 </main>
 <script id="env" type="application/json">${data}</script>
 <script>
 (function () {
   var env = JSON.parse(document.getElementById("env").textContent);
+  var cs = false; try { cs = localStorage.getItem("${LANG_KEY}") === "cs"; } catch (e) {}
+  var T = function (ru, cz) { return cs ? cz : ru; };
   var store = "health-kite-key-${esc(number)}-" + env.salt;
   var b64 = function (s) { var b = atob(s), a = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; };
   var raw = function (u8) { var s = ""; for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); };
   function show(html) {
-    var back = '<a href="../../" style="position:fixed;right:12px;bottom:12px;z-index:9999;background:#191919;color:#338ced;border:1px solid rgba(255,255,255,.15);border-radius:999px;padding:6px 12px;font:14px system-ui,sans-serif;text-decoration:none">← Все пациенты</a>';
+    var back = '<a href="../../" style="position:fixed;right:12px;bottom:12px;z-index:9999;background:#191919;color:#338ced;border:1px solid rgba(255,255,255,.15);border-radius:999px;padding:6px 12px;font:14px system-ui,sans-serif;text-decoration:none">' + T("← Все пациенты", "← Všichni pacienti") + '</a>';
     var zoom = ${JSON.stringify(ZOOM_SNIPPET).replace(/</g, "\\u003c")};
     var early = ${JSON.stringify(ZOOM_EARLY).replace(/</g, "\\u003c")};
     document.open(); document.write(html.replace("<head>", "<head>" + early).replace("</body>", back + zoom + "</body>")); document.close();
@@ -226,7 +253,7 @@ export function sitePatientPage(number: string, env: Envelope): string {
     var shown = pw.type === "password";
     pw.type = shown ? "text" : "password";
     eye.setAttribute("aria-pressed", String(shown));
-    eye.setAttribute("aria-label", shown ? "Скрыть пароль" : "Показать пароль");
+    eye.setAttribute("aria-label", shown ? T("Скрыть пароль", "Skrýt heslo") : T("Показать пароль", "Zobrazit heslo"));
     pw.focus();
   };
   /** What tablet keyboards change on their own: spaces at the ends, the first letter's case, the Unicode form of accented letters. */
@@ -236,10 +263,10 @@ export function sitePatientPage(number: string, env: Envelope): string {
     [v, v.trim(), v.normalize("NFC"), v.normalize("NFD"), flip, flip.trim()].forEach(function (x) { if (x && out.indexOf(x) < 0) out.push(x); });
     return out;
   }
-  if (!window.crypto || !crypto.subtle) { err.textContent = "Этот браузер не умеет расшифровывать: откройте страницу по https в Safari или Chrome."; err.hidden = false; ok.disabled = true; }
+  if (!window.crypto || !crypto.subtle) { err.textContent = T("Этот браузер не умеет расшифровывать: откройте страницу по https в Safari или Chrome.", "Tento prohlížeč neumí dešifrovat: otevřete stránku přes https v Safari nebo Chrome."); err.hidden = false; ok.disabled = true; }
   document.getElementById("f").onsubmit = async function (e) {
     e.preventDefault();
-    ok.disabled = true; err.hidden = true; ok.textContent = "Расшифровываю…";
+    ok.disabled = true; err.hidden = true; ok.textContent = T("Расшифровываю…", "Dešifruji…");
     var tries = variants(pw.value);
     for (var i = 0; i < tries.length; i++) {
       try {
@@ -250,13 +277,15 @@ export function sitePatientPage(number: string, env: Envelope): string {
         return;
       } catch (e3) { /* next variant */ }
     }
-    err.textContent = "Неверный пароль. Нажмите 👁, чтобы увидеть, что введено: нет ли лишней заглавной буквы, пробела или другой раскладки.";
+    err.textContent = T("Неверный пароль. Нажмите 👁, чтобы увидеть, что введено: нет ли лишней заглавной буквы, пробела или другой раскладки.", "Nesprávné heslo. Klikněte na 👁 a zkontrolujte, co jste zadali: zda tam není navíc velké písmeno, mezera nebo jiné rozložení klávesnice.");
     err.hidden = false;
-    ok.disabled = false; ok.textContent = "Открыть";
+    ok.disabled = false; ok.textContent = T("Открыть", "Otevřít");
   };
 })();
 </script>
+${LANG_SWITCH}
 ${ZOOM_SNIPPET}
+${LANG_SNIPPET}
 </body></html>`;
 }
 
