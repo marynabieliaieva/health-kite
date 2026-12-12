@@ -359,7 +359,9 @@ table.lt td.empty { color: var(--axis); text-align: center; }
 table.lt tbody tr:hover td { background: var(--band); }
 @media (max-width: 1100px) { table.lt { font-size: 15px; } table.lt th, table.lt td { padding: 10px 8px; } } 
 .hcard.open { cursor: pointer; transition: border-color .15s; } .hcard.open:hover, .hcard.open:focus-visible { border-color: var(--series-1); outline: none; }
-.hcard .more { color: var(--series-1); font-size: 12px; margin-top: 6px; }
+.hcard .more { margin-top: 10px; }
+.hcard .more span { display: inline-block; background: var(--series-1); color: #fff; font-size: 13px; font-weight: 600; padding: 7px 14px; border-radius: 8px; transition: filter .15s, transform .15s; }
+.hcard.open:hover .more span, .hcard.open:focus-visible .more span { filter: brightness(1.15); transform: translateY(1px); }
 .hcard .more .chartlink { color: var(--text-secondary); }
 table.lt tr.hl th, table.lt tr.hl td { background: color-mix(in srgb, var(--series-1) 25%, var(--surface-1)); transition: background .4s; }
 .gbtn { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--series-1); cursor: pointer; margin-left: 8px; }
