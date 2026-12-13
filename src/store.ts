@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS med_actual (
   dose        TEXT,                       -- real dose / scheme; NULL when only not_taking or a note
   not_taking  INTEGER NOT NULL DEFAULT 0,
   note        TEXT,
+  history_note TEXT,                      -- shown only in «История приема препаратов» (why a dose did not suit…), not in the scheme
   PRIMARY KEY (patient_id, drug_key)
 );
 
@@ -72,11 +73,11 @@ CREATE TABLE IF NOT EXISTS med_daily_from (
   PRIMARY KEY (patient_id, drug_id)
 );
 
--- A line of the «Анамнез» / «Диагнозы» blocks hidden by hand (e.g. a diagnosis later disproved by another doctor).
+-- A line of the «Анамнез» / «Диагнозы» / «Жалобы» blocks hidden by hand (e.g. a diagnosis later disproved by another doctor).
 -- Matched by the exact quote; the document itself and its timeline entry stay as they are.
 CREATE TABLE IF NOT EXISTS history_hidden (
   patient_id  INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
-  section     TEXT NOT NULL CHECK (section IN ('anamnesis','diagnosis')),
+  section     TEXT NOT NULL CHECK (section IN ('anamnesis','diagnosis','complaint')),
   quote       TEXT NOT NULL,
   PRIMARY KEY (patient_id, section, quote)
 );
@@ -292,7 +293,7 @@ export interface ItemRow {
 }
 
 /** How a drug is really taken, set by hand (table med_actual). */
-export interface ActualIntake { key: string; drug: string; dose: string | null; not_taking: boolean; note: string | null }
+export interface ActualIntake { key: string; drug: string; dose: string | null; not_taking: boolean; note: string | null; history_note?: string | null }
 
 /** "Pregabalin", "Maysiglu/sitagliptin", "Calcium (vápník)" → the first word, lower case, no accents: the same key as the dashboard's drugKey. */
 export const intakeKey = (d: string) => d.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim().split(/[\s/(,]+/)[0] ?? "";
@@ -304,9 +305,22 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     this.db.exec(SCHEMA);
+    this.widenHistoryHidden();
+    if (!(this.db.prepare("PRAGMA table_info(med_actual)").all() as { name: string }[]).some((c) => c.name === "history_note")) this.db.exec("ALTER TABLE med_actual ADD COLUMN history_note TEXT");
     const v = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
     if (!v) this.db.prepare("INSERT INTO meta(key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
     else if (Number(v.value) > SCHEMA_VERSION) throw new Error("База создана более новой версией программы");
+  }
+
+  /** Bases made before complaints could be hidden have a narrower CHECK on history_hidden: rebuild that table, keeping its rows. */
+  private widenHistoryHidden(): void {
+    const t = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'history_hidden'").get() as { sql: string } | undefined;
+    if (!t || t.sql.includes("'complaint'")) return;
+    this.tx(() => {
+      this.db.exec("ALTER TABLE history_hidden RENAME TO history_hidden_old");
+      this.db.exec(SCHEMA);
+      this.db.exec("INSERT INTO history_hidden(patient_id, section, quote) SELECT patient_id, section, quote FROM history_hidden_old; DROP TABLE history_hidden_old;");
+    });
   }
 
   close(): void {
@@ -402,28 +416,32 @@ export class Store {
 
   /** How the patient really takes drugs, set by hand. */
   actualIntake(patientId: number): ActualIntake[] {
-    const rows = this.db.prepare("SELECT drug_key, drug, dose, not_taking, note FROM med_actual WHERE patient_id = ? ORDER BY drug_key")
-      .all(patientId) as { drug_key: string; drug: string; dose: string | null; not_taking: number; note: string | null }[];
-    return rows.map((r) => ({ key: r.drug_key, drug: r.drug, dose: r.dose, not_taking: !!r.not_taking, note: r.note }));
+    const rows = this.db.prepare("SELECT drug_key, drug, dose, not_taking, note, history_note FROM med_actual WHERE patient_id = ? ORDER BY drug_key")
+      .all(patientId) as { drug_key: string; drug: string; dose: string | null; not_taking: number; note: string | null; history_note: string | null }[];
+    return rows.map((r) => ({ key: r.drug_key, drug: r.drug, dose: r.dose, not_taking: !!r.not_taking, note: r.note, history_note: r.history_note }));
   }
 
-  /** Set how a drug is really taken; null removes the mark. */
-  setActualIntake(patientId: number, drug: string, v: { dose: string | null; not_taking: boolean; note: string | null } | null): void {
+  /** Set how a drug is really taken; null removes the mark. history_note: only for the drug history (left out: kept as it was). */
+  setActualIntake(patientId: number, drug: string, v: { dose: string | null; not_taking: boolean; note: string | null; history_note?: string | null } | null): void {
     const key = intakeKey(drug);
     if (!key) throw new ImportError("Укажите название препарата");
     if (v === null) this.db.prepare("DELETE FROM med_actual WHERE patient_id = ? AND drug_key = ?").run(patientId, key);
-    else this.db.prepare("INSERT OR REPLACE INTO med_actual(patient_id, drug_key, drug, dose, not_taking, note) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(patientId, key, drug.trim(), v.dose, v.not_taking ? 1 : 0, v.note);
+    else {
+      const kept = v.history_note !== undefined ? v.history_note
+        : ((this.db.prepare("SELECT history_note FROM med_actual WHERE patient_id = ? AND drug_key = ?").get(patientId, key) as { history_note: string | null } | undefined)?.history_note ?? null);
+      this.db.prepare("INSERT OR REPLACE INTO med_actual(patient_id, drug_key, drug, dose, not_taking, note, history_note) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(patientId, key, drug.trim(), v.dose, v.not_taking ? 1 : 0, v.note, kept);
+    }
   }
 
-  /** Lines hidden by hand from the «Анамнез» / «Диагнозы» blocks. */
+  /** Lines hidden by hand from the «Анамнез» / «Диагнозы» / «Жалобы» blocks. */
   hiddenHistory(patientId: number): { section: string; quote: string }[] {
     return this.db.prepare("SELECT section, quote FROM history_hidden WHERE patient_id = ? ORDER BY section, quote")
       .all(patientId) as unknown as { section: string; quote: string }[];
   }
 
-  /** Hide (or show again) one line of the «Анамнез» (section anamnesis) or «Диагнозы» (diagnosis) block. */
-  setHistoryHidden(patientId: number, section: "anamnesis" | "diagnosis", quote: string, hidden: boolean): void {
+  /** Hide (or show again) one line of the «Анамнез» (section anamnesis), «Диагнозы» (diagnosis) or «Жалобы» (complaint) block. */
+  setHistoryHidden(patientId: number, section: "anamnesis" | "diagnosis" | "complaint", quote: string, hidden: boolean): void {
     if (!hidden) this.db.prepare("DELETE FROM history_hidden WHERE patient_id = ? AND section = ? AND quote = ?").run(patientId, section, quote);
     else this.db.prepare("INSERT OR IGNORE INTO history_hidden(patient_id, section, quote) VALUES (?, ?, ?)").run(patientId, section, quote);
   }

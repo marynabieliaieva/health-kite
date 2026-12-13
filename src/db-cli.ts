@@ -17,12 +17,12 @@ const USAGE = `Команды (npm run db -- ...):
   import-auto <out/документ.json ...> [...]                            предпросмотр: добавить только прошедшее все автопроверки, без проверки человеком
   patients                                                            список пациентов
   profile    [--sex female|male] [--insurance 1234]                   пол и 4 последние цифры страховки (в сводке вместо имени)
-  hide       [anamnesis|diagnosis <текст>] [--remove]                    скрыть из блока «Анамнез»/«Диагнозы» строки с этим текстом (документ не меняется)
+  hide       [anamnesis|diagnosis|complaint <текст>] [--remove]          скрыть из блока «Анамнез»/«Диагнозы»/«Жалобы» строки с этим текстом (документ не меняется)
   daily      [<препарат>] [--from ДД.ММ.ГГГГ] [--remove]                   препарат каждый день с даты (записи «obden» позже не показываются у графиков)
   height     [<см>] [--from 2025|ГГГГ-ММ-ДД] [--remove] [--clear]    рост по периодам (вместо напечатанного; по нему ИМТ)
   panel      [<группа> alert|attention|ok] [--remove]                цвет группы в «Состояние здоровья» (красный / жёлтый / зелёный) вручную
   complaint  [add <текст> | remove <№>]                                жалобы со слов пациента (первым блоком в «Жалобы»)
-  intake     [<препарат> [<доза>]] [--stopped] [--note текст] [--remove]   как реально принимает (вместо схемы из документа) или не принимает
+  intake     [<препарат> [<доза>]] [--stopped] [--note текст] [--history текст] [--remove]   как реально принимает (вместо схемы из документа) или не принимает; --history — пометка только для «Истории приема препаратов»
   docs       [--patient ID]                                           документы пациента
   overview   [--patient ID]                                           все показатели, диагнозы, препараты
   series <показатель> [--patient ID]                                  динамика одного показателя (hgb, glucose, "Гемоглобин"...)
@@ -230,12 +230,13 @@ async function main(): Promise<void> {
             const dose = rest.slice(1).join(" ").trim() || null;
             const note = typeof flags.note === "string" ? flags.note.trim() || null : null;
             // only the name: taken, dose not written (intake Guttalax)
-            store.setActualIntake(pid, drug, { dose, not_taking: !!flags.stopped, note });
+            const history_note = typeof flags.history === "string" ? flags.history.trim() || null : undefined;
+            store.setActualIntake(pid, drug, { dose, not_taking: !!flags.stopped, note, history_note });
           }
         }
         const all = store.actualIntake(pid);
         if (!all.length) console.log(`Пациент ${pid}: реальный приём не отмечен — показывается схема из документов`);
-        else for (const a of all) console.log(`  ${a.drug}: ${a.not_taking ? "не принимает" : a.dose ?? "принимает (доза не указана)"}${a.note ? ` — ${a.note}` : ""}`);
+        else for (const a of all) console.log(`  ${a.drug}: ${a.not_taking ? "не принимает" : a.dose ?? "принимает (доза не указана)"}${a.note ? ` — ${a.note}` : ""}${a.history_note ? ` [история: ${a.history_note}]` : ""}`);
         break;
       }
       case "hide": {
@@ -243,7 +244,7 @@ async function main(): Promise<void> {
         const pid = patientId(store);
         if (rest[0] !== undefined) {
           const section = rest[0];
-          if (section !== "anamnesis" && section !== "diagnosis") throw new ImportError("Раздел: anamnesis или diagnosis");
+          if (section !== "anamnesis" && section !== "diagnosis" && section !== "complaint") throw new ImportError("Раздел: anamnesis, diagnosis или complaint");
           const text = rest.slice(1).join(" ").trim();
           if (!text) throw new ImportError("Укажите текст строки, например: hide anamnesis \"Ci hepatis\"");
           const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -253,7 +254,7 @@ async function main(): Promise<void> {
           console.log(`${flags.remove === undefined ? "Скрыто" : "Снова показано"}: ${quotes.map((q) => `«${q}»`).join(", ")}`);
         }
         const all = store.hiddenHistory(pid);
-        console.log(all.length ? `Скрыто из блоков «Анамнез»/«Диагнозы»:\n${all.map((h) => `  ${h.section}: «${h.quote}»`).join("\n")}` : "Скрытых строк нет");
+        console.log(all.length ? `Скрыто из блоков «Анамнез»/«Диагнозы»/«Жалобы»:\n${all.map((h) => `  ${h.section}: «${h.quote}»`).join("\n")}` : "Скрытых строк нет");
         break;
       }
       case "daily": {

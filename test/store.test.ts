@@ -160,6 +160,10 @@ describe("how a drug is really taken, set by hand", () => {
     s.setActualIntake(r.patientId, "Pregabalin", { dose: "75mg 0-0-1", not_taking: false, note: null });
     s.setActualIntake(r.patientId, "Magnosolv sáčky", { dose: null, not_taking: true, note: "бросила" });
     expect(s.actualIntake(r.patientId).map((a) => [a.key, a.dose, a.not_taking])).toEqual([["magnosolv", null, true], ["pregabalin", "75mg 0-0-1", false]]);
+    // a note for the drug history only: kept when the dose is set again without it
+    s.setActualIntake(r.patientId, "Pregabalin", { dose: "75mg 0-0-1", not_taking: false, note: null, history_note: "дозу 2-0-3 не перенесла" });
+    s.setActualIntake(r.patientId, "Pregabalin", { dose: "75mg 0-0-1", not_taking: false, note: null });
+    expect(s.actualIntake(r.patientId).find((a) => a.key === "pregabalin")?.history_note).toBe("дозу 2-0-3 не перенесла");
     s.setActualIntake(r.patientId, "pregabalin", null);
     expect(s.actualIntake(r.patientId).map((a) => a.key)).toEqual(["magnosolv"]);
   });
@@ -181,6 +185,38 @@ describe("lines hidden by hand from the anamnesis and diagnoses blocks", () => {
     expect(d.items.map((i) => i.quote)).toContain("Ci hepatis."); // the timeline keeps it
     s.setHistoryHidden(1, "anamnesis", "Ci hepatis.", false);
     expect(lines(buildDashboardData(s, 1).history.anamnesis)).toContain("Ci hepatis.");
+  });
+
+  it("hides a complaint too", () => {
+    const s = openStore(":memory:");
+    s.importConfirmed(concl({ items: [
+      { section: "complaint", quote: "Subj.: potíže neg.", icd10: null, drug: null, dose: null, page: 1 },
+      { section: "complaint", quote: "Bolest zad", icd10: null, drug: null, dose: null, page: 1 },
+    ] }));
+    s.setHistoryHidden(1, "complaint", "Subj.: potíže neg.", true);
+    const d = buildDashboardData(s, 1);
+    expect(d.history.complaints.flatMap((x) => x.lines.map((l) => l.text))).toEqual(["Bolest zad"]);
+    expect(d.items.map((i) => i.quote)).toContain("Subj.: potíže neg."); // the timeline keeps it
+  });
+
+  it("widens the table of an older base, keeping its rows", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const path = join(mkdtempSync(join(tmpdir(), "hk-")), "old.db");
+    const s = openStore(path);
+    s.importConfirmed(concl({ items: [{ section: "anamnesis", quote: "Ci hepatis.", icd10: null, drug: null, dose: null, page: 1 }] }));
+    s.setHistoryHidden(1, "anamnesis", "Ci hepatis.", true);
+    s.close();
+    const raw = new DatabaseSync(path); // make it look like a base from before complaints could be hidden
+    raw.exec(`ALTER TABLE history_hidden RENAME TO h; CREATE TABLE history_hidden (patient_id INTEGER NOT NULL, section TEXT NOT NULL CHECK (section IN ('anamnesis','diagnosis')), quote TEXT NOT NULL, PRIMARY KEY (patient_id, section, quote)); INSERT INTO history_hidden SELECT * FROM h; DROP TABLE h;`);
+    raw.close();
+    const s2 = openStore(path);
+    expect(s2.hiddenHistory(1)).toEqual([{ section: "anamnesis", quote: "Ci hepatis." }]);
+    s2.setHistoryHidden(1, "complaint", "x", true);
+    expect(s2.hiddenHistory(1).length).toBe(2);
+    s2.close();
   });
 });
 

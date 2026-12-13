@@ -215,7 +215,7 @@ export interface DrugHistory {
   /** Taken as far as the documents show: not stopped and present in the latest list it could be in. */
   ongoing: boolean;
   /** How the patient really takes it, set by hand: not at all, or another dose. It decides `ongoing`. */
-  by_hand: { not_taking: boolean; dose: string | null; note: string | null } | null;
+  by_hand: { not_taking: boolean; dose: string | null; note: string | null; history_note: string | null } | null;
 }
 
 const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -256,7 +256,7 @@ const sigDiffers = (a: string | null, b: string | null) => {
  * stop, each new dose, and the first later medication list without the drug. A stop word counts only next to the
  * drug's name in one sentence: "Caltrate neužívá … Místo něj Vigantol víc kapek" stops Caltrate, not Vigantol.
  */
-export function drugHistories(courses: MedCourse[], items: MedItem[], actual: { key: string; dose: string | null; not_taking: boolean; note: string | null }[] = []): DrugHistory[] {
+export function drugHistories(courses: MedCourse[], items: MedItem[], actual: { key: string; dose: string | null; not_taking: boolean; note: string | null; history_note?: string | null }[] = []): DrugHistory[] {
   // documents with a medication list: which courses each one names
   const lists = new Map<number, { date: string; ids: Set<string> }>();
   for (const c of courses) for (const e of c.events) {
@@ -337,7 +337,7 @@ export function drugHistories(courses: MedCourse[], items: MedItem[], actual: { 
       if (missing) gone = { date: missing[1].date, doc: missing[0], last: lastTaken };
     }
     const mark = actual.find((a) => names.has(a.key)) ?? null;
-    const by_hand = mark ? { not_taking: mark.not_taking, dose: mark.dose, note: mark.note } : null;
+    const by_hand = mark ? { not_taking: mark.not_taking, dose: mark.dose, note: mark.note, history_note: mark.history_note ?? null } : null;
     const ongoing = by_hand ? !by_hand.not_taking : on && !gone;
     return { course: c.id, first: first!, changes, gone, ongoing, by_hand };
   });
