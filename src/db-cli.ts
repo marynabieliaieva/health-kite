@@ -20,6 +20,9 @@ const USAGE = `Команды (npm run db -- ...):
   hide       [anamnesis|diagnosis <текст>] [--remove]                    скрыть из блока «Анамнез»/«Диагнозы» строки с этим текстом (документ не меняется)
   daily      [<препарат>] [--from ДД.ММ.ГГГГ] [--remove]                   препарат каждый день с даты (записи «obden» позже не показываются у графиков)
   height     [<см>] [--from 2025|ГГГГ-ММ-ДД] [--remove] [--clear]    рост по периодам (вместо напечатанного; по нему ИМТ)
+  panel      [<группа> alert|attention|ok] [--remove]                цвет группы в «Состояние здоровья» (красный / жёлтый / зелёный) вручную
+  complaint  [add <текст> | remove <№>]                                жалобы со слов пациента (первым блоком в «Жалобы»)
+  intake     [<препарат> [<доза>]] [--stopped] [--note текст] [--remove]   как реально принимает (вместо схемы из документа) или не принимает
   docs       [--patient ID]                                           документы пациента
   overview   [--patient ID]                                           все показатели, диагнозы, препараты
   series <показатель> [--patient ID]                                  динамика одного показателя (hgb, glucose, "Гемоглобин"...)
@@ -35,7 +38,7 @@ const flags: Record<string, string | boolean> = {};
 const pos: string[] = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
-  if (a === "--force" || a === "--remove" || a === "--clear") flags[a.slice(2)] = true;
+  if (a === "--force" || a === "--remove" || a === "--clear" || a === "--stopped") flags[a.slice(2)] = true;
   else if (a.startsWith("--")) flags[a.slice(2)] = args[++i];
   else pos.push(a);
 }
@@ -184,6 +187,55 @@ async function main(): Promise<void> {
         if (!hs.length) console.log(`Пациент ${pid}: рост не задан — берётся из осмотров`);
         else for (const [n, h] of hs.entries())
           console.log(`  ${h.cm} см  ${n > 0 ? `с ${h.from}` : hs[1] ? `до ${hs[1].from}` : "всё время"}`);
+        break;
+      }
+      case "panel": {
+        // npm run db -- panel glucose attention   |   panel glucose --remove   |   panel (list)
+        const pid = patientId(store);
+        const { PANELS } = await import("./panels.js");
+        if (rest[0] !== undefined) {
+          const p = PANELS.find((x) => x.id === rest[0]);
+          if (!p) throw new ImportError(`Группа: ${PANELS.map((x) => x.id).join(", ")}`);
+          if (flags.remove !== undefined) store.setPanelStatus(pid, p.id, null);
+          else {
+            const st = rest[1];
+            if (st !== "alert" && st !== "attention" && st !== "ok") throw new ImportError("Цвет: alert (красный «внимание»), attention (жёлтый «есть отклонения»), ok (зелёный «в норме»)");
+            store.setPanelStatus(pid, p.id, st);
+          }
+        }
+        const all = Object.entries(store.panelStatus(pid));
+        if (!all.length) console.log(`Пациент ${pid}: цвета групп считаются по анализам`);
+        else for (const [k, v] of all) console.log(`  ${k}: ${v}`);
+        break;
+      }
+      case "complaint": {
+        // npm run db -- complaint add "боль в спине …"   |   complaint remove 3   |   complaint (list)
+        const pid = patientId(store);
+        if (rest[0] === "add") store.addOwnComplaint(pid, rest.slice(1).join(" "));
+        else if (rest[0] === "remove") {
+          if (!store.removeOwnComplaint(pid, Number(rest[1]))) throw new ImportError(`Жалобы № ${rest[1]} нет — список: npm run db -- complaint`);
+        } else if (rest[0] !== undefined) throw new ImportError("complaint add <текст> | complaint remove <№> | complaint");
+        const all = store.ownComplaints(pid);
+        if (!all.length) console.log(`Пациент ${pid}: жалоб со слов пациента нет`);
+        else for (const c of all) console.log(`  № ${c.id} (${c.date}): ${c.text}`);
+        break;
+      }
+      case "intake": {
+        // npm run db -- intake Pregabalin "75mg 0-0-1"   |   intake Magnosolv --stopped --note "не принимает"   |   intake Pregabalin --remove   |   intake (list)
+        const pid = patientId(store);
+        if (rest[0] !== undefined) {
+          const drug = rest[0];
+          if (flags.remove !== undefined) store.setActualIntake(pid, drug, null);
+          else {
+            const dose = rest.slice(1).join(" ").trim() || null;
+            const note = typeof flags.note === "string" ? flags.note.trim() || null : null;
+            // only the name: taken, dose not written (intake Guttalax)
+            store.setActualIntake(pid, drug, { dose, not_taking: !!flags.stopped, note });
+          }
+        }
+        const all = store.actualIntake(pid);
+        if (!all.length) console.log(`Пациент ${pid}: реальный приём не отмечен — показывается схема из документов`);
+        else for (const a of all) console.log(`  ${a.drug}: ${a.not_taking ? "не принимает" : a.dose ?? "принимает (доза не указана)"}${a.note ? ` — ${a.note}` : ""}`);
         break;
       }
       case "hide": {

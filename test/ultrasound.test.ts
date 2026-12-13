@@ -45,3 +45,22 @@ describe("ultrasoundStudies", () => {
     expect(r[0].organs).toEqual(["abdomen"]);
   });
 });
+
+describe("ultrasound printed with another study and in a gastroenterologist's report (patient 4186)", () => {
+  const it2 = (date: string, doc: number, section: string, quote: string, who: string, docType = "doctor_conclusion"): DashItem =>
+    ({ date, doc, docType, who, section, quote, icd10: null, drug: null, dose: null });
+  const e = ultrasoundStudies([
+    it2("2024-09-24", 23, "finding", "Sigmoideum: norma, vinuté s klidnými divertikly, aboralně excise 3mm ls polipku", "Koloskopické vyšetření (+ UZ břicha 26.6.2024)", "imaging_report"),
+    it2("2024-09-24", 23, "finding", "při ventrálním okraji těla cystoid 10 mm", "Koloskopické vyšetření (+ UZ břicha 26.6.2024)", "imaging_report"),
+    it2("2024-09-24", 23, "conclusion", "Závěr: vnitřní hemorrhoidy, divertikulosa sigmatu, excise malého polypu sigmatu", "Koloskopické vyšetření (+ UZ břicha 26.6.2024)", "imaging_report"),
+    it2("2024-09-24", 23, "conclusion", "Závěr: Difuzní hepatopatie typu steatozy, v přehledném úseku bez ložisek. Cholecystolitiáza.", "Koloskopické vyšetření (+ UZ břicha 26.6.2024)", "imaging_report"),
+    it2("2026-11-04", 31, "finding", "Lipodystrofie pankreatu, malý cystoid v těle pankreatu - nejspíše jen prostá cysta.", "Gastroenterologická ambulance"),
+    it2("2026-11-04", 31, "conclusion", "Závěr: Difuzní hepatopatie typu steatozy, v přehledném úseku bez ložisek. Stac. cystoid při okraji těla pankreatu.", "Gastroenterologická ambulance"),
+    it2("2026-11-04", 31, "conclusion", "Závěr: cysta pankreatu bez progrese", "Gastroenterologická ambulance"),
+  ]);
+  it("takes the abdominal ultrasound with its own date, not the bowel and not the CT", () => {
+    expect(e.map((x) => [x.date, x.doc, x.lines.length])).toEqual([["2026-11-04", 31, 2], ["2024-06-26", 23, 2]]);
+    expect(e[1].lines.map((l) => l.text).join(" ")).not.toMatch(/Sigmoideum|hemorrhoidy/);
+    expect(e[0].lines.map((l) => l.text).join(" ")).not.toMatch(/Lipodystrofie/);
+  });
+});

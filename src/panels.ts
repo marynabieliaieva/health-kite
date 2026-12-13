@@ -2,7 +2,9 @@
 // of what is out of range — the overview a person reads before the individual charts.
 // Everything here is arithmetic on confirmed values; no diagnosis is made.
 import type { DashItem, DashPoint, DashSeries } from "./dashboard.js";
-import type { ItemRow } from "./store.js";
+import type { ActualIntake, ItemRow } from "./store.js";
+import { PAUSE_RE } from "./medications.js";
+import { fullDate as fullDateOf } from "./procedures.js";
 
 export interface PanelDef {
   id: string;
@@ -158,6 +160,8 @@ export interface PanelSummary {
   findings: PanelFinding[];
   /** Series keys of this group: measured analytes and computed indices. */
   keys: string[];
+  /** The colour was set by hand for this patient (npm run db -- panel); `status` is that colour. */
+  status_by_hand?: boolean;
 }
 
 const fmtDate = (iso: string) => iso.split("-").reverse().join(".");
@@ -372,6 +376,8 @@ export interface CurrentDrug {
   quote: string;
   /** The previous different dose, when the dose was changed: where it was seen last. */
   prev_dose: { dose: string; date: string } | null;
+  /** How the patient really takes it, set by hand (the documents say `dose`). */
+  actual: { dose: string | null; note: string | null } | null;
 }
 
 export interface MedsNow {
@@ -381,6 +387,15 @@ export interface MedsNow {
   current: CurrentDrug[];
   /** Written earlier, not in the latest list. */
   earlier: { drug: string; dose: string | null; last: string; doc: number }[];
+  /**
+   * Written AFTER that list, alone in a document (another doctor copying "FA: Glucophage 500 1x1"):
+   * shown apart, not as the scheme. `stopped` — the latest line before it that says the drug was stopped.
+   */
+  later: { drug: string; dose: string | null; date: string; doc: number; who: string | null; stopped: { date: string; doc: number; quote: string } | null }[];
+  /** In the latest list, but marked by hand as not taken ("Magnosolv — does not take it"). */
+  not_taking: { drug: string; dose: string | null; note: string | null; last: string; doc: number }[];
+  /** Marked by hand as taken, but not in the latest list: "Zolpidem ½ tbl", "Guttalax". `seen` — its latest record in the documents, if any. */
+  by_hand: { drug: string; dose: string | null; note: string | null; seen: { dose: string | null; date: string; doc: number } | null }[];
 }
 
 const stripAccents = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "");
@@ -393,26 +408,87 @@ const drugName = (d: string) => {
 /** "10MG 1-0-0" → "10 mg 1-0-0"; only the unit is lowered. */
 const doseText = (d: string | null) => (d ? d.trim().replace(/(\d)\s*(MG|UG|G|ML|MCG|IU|IJ)\b/g, (_m, n: string, u: string) => `${n} ${u.toLowerCase()}`) : null);
 
+/** A dose as printed after a drug name: "75mg 2-0-3", "100 ug 1-0-0". */
+const DOSE_RE = /^\d[\d.,/]*\s*(?:mg|ug|µg|mcg|g|ml|IU|j)\b/i;
+
 /**
- * What the patient takes now, as far as the documents show: the drugs of the LATEST medication list (the
- * newest date that has one), each with its dose as written. Drugs seen before but absent from that list go to `earlier`.
+ * One medication line can carry several drugs: "Pregabalin 75mg 2-0-3, Sorvasta 20mg 1-0-0". The reading names one
+ * (Sorvasta); every other part that is a name followed by a dose becomes a line of its own, quoted as that part.
+ * Only when EVERY part of the line looks like that — a sentence with a comma is left alone.
  */
-export function currentMedications(items: DashItem[]): MedsNow {
+export function splitDrugLines<T extends { section: string; quote: string; drug: string | null; dose: string | null }>(items: T[]): T[] {
+  const out: T[] = [];
+  for (const i of items) {
+    out.push(i);
+    if (i.section !== "medication" || !i.drug) continue;
+    const parts = i.quote.split(/[,;]\s+(?=\p{Lu})/u).map((p) => p.trim());
+    if (parts.length < 2) continue;
+    const read = parts.map((p) => /^(\p{L}[\p{L}\-]+)\s+(.+)$/u.exec(p)).map((m) => (m && DOSE_RE.test(m[2]) ? { drug: m[1], dose: m[2] } : null));
+    if (read.some((r) => !r)) continue;
+    const named = drugKey(i.drug);
+    for (let n = 0; n < parts.length; n++) {
+      if (drugKey(read[n]!.drug) === named) continue;
+      out.push({ ...i, quote: parts[n], drug: read[n]!.drug, dose: read[n]!.dose });
+    }
+  }
+  return out;
+}
+
+/**
+ * The latest line up to `date` that says THIS drug was stopped: "Glucophage vysadit.", "vysadila Caltrate".
+ * The stop word must stand next to the name in one sentence: "Caltrate vysadila - netoleruje. Lze užívat Calcium"
+ * stops Caltrate, not Calcium. A pause around a procedure and a drug list ("FA: …") are not stops (as in drugHistories).
+ */
+function stoppedBefore(items: DashItem[], drug: string, date: string): { date: string; doc: number; quote: string } | null {
+  const name = drugKey(drug).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (name.length < 3) return null;
+  const stop = "(?:vysad|vysaz|netoler|zrus|ukonc|nebere|neuziva|отмен|прекрат|не принима)";
+  const re = new RegExp(`(?<!\\p{L})${name}[^.]{0,30}?${stop}|${stop}\\p{L}*\\s+(?:\\p{L}+\\s+){0,2}${name}`, "iu");
+  let found: { date: string; doc: number; quote: string } | null = null;
+  for (const i of items) {
+    if (i.date > date || PAUSE_RE.test(i.quote) || /^\s*(?:FA|Farmaka|Medikace)\s*:/i.test(i.quote)) continue;
+    if (!re.test(stripAccents(i.quote).toLowerCase())) continue;
+    if (!found || i.date >= found.date) found = { date: i.date, doc: i.doc, quote: i.quote };
+  }
+  return found;
+}
+
+/**
+ * What the patient takes now, as far as the documents show: the drugs of the LATEST medication LIST — the newest
+ * document that names at least two drugs — each with its dose as written. Drugs seen before but absent from that
+ * list go to `earlier`. A drug written alone in a later document (a gastroenterologist copying one line of the
+ * patient's old list) does not replace the scheme: it goes to `later`, with the line that stopped it, if any.
+ * Without any document naming two drugs, the newest document is the list.
+ */
+export function currentMedications(allItems: DashItem[], actual: ActualIntake[] = []): MedsNow {
   // only lines where the reading named a drug (a free sentence like "trvale pouze vitamíny" is not a drug)
-  const meds = items.filter((i) => i.section === "medication" && i.drug);
-  if (!meds.length) return { as_of: null, doc: null, current: [], earlier: [] };
+  const meds = splitDrugLines(allItems).filter((i) => i.section === "medication" && i.drug);
+  if (!meds.length) return { as_of: null, doc: null, current: [], earlier: [], later: [], not_taking: [], by_hand: byHand(actual, [], new Set()) };
   const nameOf = (i: DashItem) => i.drug ?? "";
-  const asOf = meds.map((i) => i.date).sort().pop()!;
-  const latestDocs = meds.filter((i) => i.date === asOf);
-  const doc = Math.max(...latestDocs.map((i) => i.doc));
+  const drugsOf = new Map<number, Set<string>>();
+  for (const i of meds) (drugsOf.get(i.doc) ?? drugsOf.set(i.doc, new Set()).get(i.doc)!).add(drugKey(nameOf(i)));
+  const lists = meds.filter((i) => drugsOf.get(i.doc)!.size >= 2);
+  const pool = lists.length ? lists : meds;
+  const asOf = pool.map((i) => i.date).sort().pop()!;
+  const doc = Math.max(...pool.filter((i) => i.date === asOf).map((i) => i.doc));
+  const laterItems = meds.filter((i) => i.date > asOf);
+  // a later drug marked by hand as not taken ("Glucophage — не подошёл") goes to `not_taking`, not to «check whether she takes it»
+  const markOf = (d: string) => actual.find((a) => a.key === drugKey(d));
+  const laterStopped: MedsNow["not_taking"] = laterItems.filter((i) => markOf(nameOf(i))?.not_taking)
+    .map((i) => ({ drug: drugName(nameOf(i)), dose: doseText(i.dose), note: markOf(nameOf(i))!.note, last: i.date, doc: i.doc }));
+  const later: MedsNow["later"] = laterItems.filter((i) => !markOf(nameOf(i))?.not_taking).map((i) => ({
+    drug: drugName(nameOf(i)), dose: doseText(i.dose), date: i.date, doc: i.doc, who: i.who, stopped: stoppedBefore(allItems, nameOf(i), i.date),
+  }));
+  later.sort((a, b) => b.date.localeCompare(a.date) || a.drug.localeCompare(b.drug));
   const history = new Map<string, DashItem[]>();
-  for (const i of [...meds].sort((a, b) => a.date.localeCompare(b.date) || a.doc - b.doc)) {
+  for (const i of meds.filter((m) => m.date <= asOf).sort((a, b) => a.date.localeCompare(b.date) || a.doc - b.doc)) {
     const k = drugKey(nameOf(i));
     if (!k) continue;
     (history.get(k) ?? history.set(k, []).get(k)!).push(i);
   }
   const current: CurrentDrug[] = [];
   const earlier: MedsNow["earlier"] = [];
+  const notTaking: MedsNow["not_taking"] = [];
   for (const [k, list] of history) {
     const last = list[list.length - 1];
     if (last.date === asOf) {
@@ -420,7 +496,10 @@ export function currentMedications(items: DashItem[]): MedsNow {
       for (let n = list.length - 2; n >= 0; n--) {
         if (list[n].dose && last.dose && differentDose(list[n].dose!, last.dose)) { prev = { dose: doseText(list[n].dose)!, date: list[n].date }; break; }
       }
-      current.push({ drug: drugName(nameOf(last)), dose: doseText(last.dose), since: list[0].date, last: last.date, doc: last.doc, who: last.who, quote: last.quote, prev_dose: prev });
+      const mark = actual.find((a) => a.key === k);
+      if (mark?.not_taking) { notTaking.push({ drug: drugName(nameOf(last)), dose: doseText(last.dose), note: mark.note, last: last.date, doc: last.doc }); continue; }
+      current.push({ drug: drugName(nameOf(last)), dose: doseText(last.dose), since: list[0].date, last: last.date, doc: last.doc, who: last.who, quote: last.quote, prev_dose: prev,
+        actual: mark && (mark.dose || mark.note) ? { dose: doseText(mark.dose), note: mark.note } : null });
     } else {
       earlier.push({ drug: drugName(nameOf(last)), dose: doseText(last.dose), last: last.date, doc: last.doc });
     }
@@ -428,7 +507,16 @@ export function currentMedications(items: DashItem[]): MedsNow {
   }
   current.sort((a, b) => a.drug.localeCompare(b.drug));
   earlier.sort((a, b) => b.last.localeCompare(a.last) || a.drug.localeCompare(b.drug));
-  return { as_of: asOf, doc, current, earlier };
+  const listed = new Set([...history.keys()].filter((k) => history.get(k)!.at(-1)!.date === asOf));
+  return { as_of: asOf, doc, current, earlier, later, not_taking: [...notTaking, ...laterStopped], by_hand: byHand(actual, meds, listed) };
+}
+
+/** Drugs marked by hand as taken that the latest list does not have; their latest record in the documents, if any. */
+function byHand(actual: ActualIntake[], meds: DashItem[], listed: Set<string>): MedsNow["by_hand"] {
+  return actual.filter((a) => !a.not_taking && !listed.has(a.key)).map((a) => {
+    const last = meds.filter((i) => drugKey(i.drug ?? "") === a.key).sort((x, y) => x.date.localeCompare(y.date) || x.doc - y.doc).at(-1);
+    return { drug: drugName(a.drug), dose: doseText(a.dose), note: a.note, seen: last ? { dose: doseText(last.dose), date: last.date, doc: last.doc } : null };
+  }).sort((x, y) => x.drug.localeCompare(y.drug));
 }
 const drugDoseKey = (d: string) => d.toLowerCase().replace(/\s+/g, "");
 /** Two dose texts are different doses unless one only abbreviates the other ("1-0-0" vs "100mg 1-0-0"). */
@@ -629,6 +717,16 @@ const USG_ORGANS: [UsgOrgan, RegExp][] = [
 /** Words of an organ description; a line after an ultrasound heading with none of these ends the description ("Moč chemicky…"). */
 const USG_CONT_RE = /echogen|kontur|ložisk|dilatac|lithi|doppler|\bRI\s*=|perfuz|tekutin|parenchym|cyst|konkrement|stěn|\d\s*(?:mm|cm|ml|g|gr)\b/i;
 
+/** Wording only an ultrasound description uses: "Difuzní hepatopatie typu steatozy, v přehledném úseku bez ložisek". */
+const USG_WORDS_RE = /echogen|v přehledném úseku|hepatopatie typu steat|sonografick/i;
+/** "Koloskopické vyšetření (+ UZ břicha 26.6.2024)": an ultrasound printed in the report of another study, with its date. */
+const USG_ALONG_RE = /\+\s*(?:UZ|USG|sono)\b[^)]*/i;
+/** Lines of the colonoscopy itself in such a report. */
+const COLON_RE = /ileum|sigm|rekt|kolon|c[ée]k|střev|divertik|hemor|polyp|polip|BBPS|příprav|anál/i;
+/** CT / MRI wording: a line after an ultrasound line that reads like this is from another study ("Lipodystrofie pankreatu", "nižších denzit"). */
+const NOT_USG_RE = /denzit|lipodystrof|\bCT\b|\bMR\b|\bMRI\b|vakuov|pseudoartikul|\bSUV\b/i;
+const ABDOMEN_ORGANS = new Set<UsgOrgan>(["liver", "gallbladder", "spleen", "pancreas", "kidneys", "aorta", "abdomen"]);
+
 const usgOrgans = (q: string): UsgOrgan[] => USG_ORGANS.filter(([, re]) => re.test(q)).map(([o]) => o);
 
 /**
@@ -649,16 +747,21 @@ export function ultrasoundStudies(items: DashItem[], ru: Record<string, string> 
     const cardio = cardioKind(q, prevCardio);
     prevCardio = cardio;
     const wholeReport = i.docType === "imaging_report" && !!i.who && USG_STUDY_RE.test(i.who) && !OTHER_STUDY_RE.test(i.who);
+    const along = i.docType === "imaging_report" && !!i.who && USG_ALONG_RE.test(i.who) && !wholeReport;
     const organs = usgOrgans(q);
     let take: boolean;
-    if (cardio === "echo" && !organs.length) take = false;
+    if ((cardio === "echo" && !organs.length) || (!wholeReport && NOT_USG_RE.test(q) && !USG_START_RE.test(q))) take = false;
     else if (wholeReport) take = true;
-    else if (USG_START_RE.test(q)) take = true;
-    else take = inUsg && (organs.length > 0 || USG_CONT_RE.test(q));
+    else if (USG_START_RE.test(q) || (organs.length > 0 && USG_WORDS_RE.test(q))) take = true;
+    // the ultrasound part of a colonoscopy report "(+ UZ břicha 26.6.2024)": the abdominal organs, not the bowel
+    else if (along && !COLON_RE.test(q) && (organs.some((o) => ABDOMEN_ORGANS.has(o)) || USG_CONT_RE.test(q))) take = true;
+    else take = inUsg && !(along && COLON_RE.test(q)) && (organs.length > 0 || USG_CONT_RE.test(q));
     inUsg = take;
     if (!take) continue;
     if (!wholeReport && !organs.length && !USG_CONT_RE.test(q)) continue;
-    const e = entries.get(i.doc) ?? { date: i.date, doc: i.doc, organs: [], lines: [] };
+    // the date of an ultrasound printed with another study is the one written with it: "+ UZ břicha 26.6.2024"
+    const alongDate = along ? fullDateOf(USG_ALONG_RE.exec(i.who!)![0]) : null;
+    const e = entries.get(i.doc) ?? { date: alongDate && alongDate <= i.date ? alongDate : i.date, doc: i.doc, organs: [], lines: [] };
     for (const o of organs) if (!e.organs.includes(o)) e.organs.push(o);
     e.lines.push({ text: q, ru: ru[q] ?? null });
     entries.set(i.doc, e);

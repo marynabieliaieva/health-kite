@@ -53,6 +53,8 @@ export interface MedEvent {
   quote: string;
   doc: number;
   who: string | null;
+  /** The drug name the reading took from this line. */
+  drug?: string | null;
 }
 
 export interface MedCourse {
@@ -71,6 +73,8 @@ export interface MedCourse {
   end: string | null;
   /** The drug that replaced this one. */
   replaced_by: { id: string; name: string } | null;
+  /** Names the doctors write for it (Glucophage, Maysiglu, Rosucard…), first seen first. */
+  brands: string[];
 }
 
 interface MedItem {
@@ -83,6 +87,13 @@ interface MedItem {
   dose: string | null;
 }
 
+
+/** "Glucophage XR" → "Glucophage", "Maysiglu/sitagliptin" → "Maysiglu", "ROSUCARD" → "Rosucard", "Calcium (vápník)" → "Calcium". */
+export function brandName(d: string): string | null {
+  const w = d.trim().split(/[\s/(,]+/)[0] ?? "";
+  if (w.length < 3 || !/^\p{L}/u.test(w)) return null;
+  return w === w.toUpperCase() ? w.charAt(0) + w.slice(1).toLowerCase() : w;
+}
 /** Groups medication items from all conclusions into one course per drug, in date order. */
 export function buildCourses(items: MedItem[]): MedCourse[] {
   const courses = new Map<string, MedCourse>();
@@ -96,7 +107,7 @@ export function buildCourses(items: MedItem[]): MedCourse[] {
     for (const other of all) {
       if (other === info) continue;
       let o = courses.get(other.id);
-      if (!o) courses.set(other.id, (o = { id: other.id, name: other.name, drug_id: other.id, group: other.group, targets: other.targets, events: [], end: null, replaced_by: null }));
+      if (!o) courses.set(other.id, (o = { id: other.id, name: other.name, drug_id: other.id, group: other.group, targets: other.targets, events: [], end: null, replaced_by: null, brands: [] }));
       o.events.push({ date: i.date, dose: null, quote: i.quote, doc: i.doc, who: i.who });
     }
     // Without a drug name the quote itself names the course ("FA: trvale pouze vitamíny…"), shortened.
@@ -105,9 +116,12 @@ export function buildCourses(items: MedItem[]): MedCourse[] {
     const id = info ? info.id : `drug:${short.toLowerCase()}`;
     let c = courses.get(id);
     if (!c) {
-      courses.set(id, (c = { id, name: info ? info.name : short, drug_id: info?.id ?? null, group: info?.group ?? null, targets: info?.targets ?? [], events: [], end: null, replaced_by: null }));
+      courses.set(id, (c = { id, name: info ? info.name : short, drug_id: info?.id ?? null, group: info?.group ?? null, targets: info?.targets ?? [], events: [], end: null, replaced_by: null, brands: [] }));
     }
-    c.events.push({ date: i.date, dose: i.dose, quote: i.quote, doc: i.doc, who: i.who });
+    c.events.push({ date: i.date, dose: i.dose, quote: i.quote, doc: i.doc, who: i.who, drug: i.drug });
+    // the names doctors write ("Glucophage XR" → Glucophage, "Maysiglu/sitagliptin" → Maysiglu), shown next to the catalog name
+    const brand = i.drug ? brandName(i.drug) : null;
+    if (brand && !c.brands.some((b) => b.toLowerCase() === brand.toLowerCase()) && brand.toLowerCase() !== c.name.toLowerCase()) c.brands.push(brand);
   }
   for (const c of courses.values()) c.events.sort((a, b) => a.date.localeCompare(b.date) || a.doc - b.doc);
   const list = [...courses.values()].sort((a, b) => a.events[0].date.localeCompare(b.events[0].date));
@@ -191,22 +205,58 @@ export interface DrugHistory {
   course: string;
   /** The first prescription in the documents. */
   first: HistoryEvent;
-  /** Stop, then prescribed again, in date order. */
-  changes: ({ kind: "stop" | "restart" } & HistoryEvent)[];
+  /**
+   * In date order: stop; prescribed again after a stop; a pause the patient made ("zapomněla užívat vit D");
+   * a new dose ("snížit na 75 ug", or a list with another dose that the next list keeps) with the dose before it.
+   */
+  changes: ({ kind: "stop" | "restart" | "pause" | "dose"; prev?: string | null; dose?: string | null } & HistoryEvent)[];
   /** Still on it after the last change: the drug is not in a LATER full medication list (≥ 3 drugs) — where it is missing first. */
   gone: { date: string; doc: number; last: string } | null;
   /** Taken as far as the documents show: not stopped and present in the latest list it could be in. */
   ongoing: boolean;
+  /** How the patient really takes it, set by hand: not at all, or another dose. It decides `ongoing`. */
+  by_hand: { not_taking: boolean; dose: string | null; note: string | null } | null;
 }
 
 const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
+/** Other names of a catalog drug in the doctors' words: "vit D", "D3", "vápník". */
+const ALIASES: Record<string, string[]> = {
+  vitd: ["vit d", "vit. d", "vitamin d", "d3", "vigantol"],
+  calcium: ["caltrate", "vapnik", "calcium", "kalcium"],
+  levothyroxine: ["lt4", "letrox", "euthyrox", "thyroxin"],
+  metformin: ["glucophage", "metformin", "siofor"],
+};
+/** Stop words, folded (no accents): the doctor or the patient stopped it. */
+const STOP_WORDS = "(?:vysad|vysaz|zrusit|zrusen|ukonc|nebere|neuziva|netoler|отмен|прекрат|не принима)";
+/** She forgot or ran out — a pause, not a doctor's stop: "zapomněla užívat vit D a Caltrate", "došla Sorvasta, chvíli neužívali". */
+const PAUSE_WORDS = "(?:zapomnel\\p{L}*\\s+uzivat|dosl\\p{L}*|chvili\\s+neuziv\\p{L}*)";
+/** A new prescription after a stop or pause: "začít znovu užívat Caltrate + D3", "znovu užívat vit D", "nově". */
+const RESTART_WORDS = "(?:znovu|zacit|nove|nasad|obnov)";
+/** The doctor changes the dose: "snížit na 75 ug", "navyšujeme dávku". */
+const DOSE_WORDS_RE = /sníž|sniz|navyš|navys|zvýš|zvys|změn\w*\s+dávk|redukc|víc kapek|vic kapek/i;
+
+/** "100 ug 1-0-0" → { amount: "100", scheme: "1-0-0" }: what makes two doses different. */
+function doseSig(d: string | null): { amount: string | null; scheme: string | null } {
+  if (!d) return { amount: null, scheme: null };
+  const t = d.replace(/,/g, ".");
+  // the amount is a number that is not part of the scheme: "1-0-0" alone has no amount
+  const amount = /(\d+(?:\.\d+)?)/.exec(t.replace(/\d+(?:[.,/]\d+)?\s*-\s*\d+(?:[.,/]\d+)?\s*-\s*\d+(?:[.,/]\d+)?/g, " "))?.[1] ?? null;
+  const scheme = /\b(\d+(?:[.,/]\d+)?\s*-\s*\d+(?:[.,/]\d+)?\s*-\s*\d+(?:[.,/]\d+)?)\b/.exec(t)?.[1].replace(/\s+/g, "") ?? null;
+  return { amount, scheme };
+}
+const sigDiffers = (a: string | null, b: string | null) => {
+  const x = doseSig(a), y = doseSig(b);
+  return (x.amount !== null && y.amount !== null && Number(x.amount) !== Number(y.amount)) || (x.scheme !== null && y.scheme !== null && x.scheme !== y.scheme);
+};
+
 /**
  * One line per change instead of every repeat of the same prescription: the first one, each stop the doctors wrote
- * (in the medication list or in the recommendations), each new prescription after a stop, and the first later
- * medication list without the drug.
+ * (in the medication list or in the recommendations), each pause the patient made, each new prescription after a
+ * stop, each new dose, and the first later medication list without the drug. A stop word counts only next to the
+ * drug's name in one sentence: "Caltrate neužívá … Místo něj Vigantol víc kapek" stops Caltrate, not Vigantol.
  */
-export function drugHistories(courses: MedCourse[], items: MedItem[]): DrugHistory[] {
+export function drugHistories(courses: MedCourse[], items: MedItem[], actual: { key: string; dose: string | null; not_taking: boolean; note: string | null }[] = []): DrugHistory[] {
   // documents with a medication list: which courses each one names
   const lists = new Map<number, { date: string; ids: Set<string> }>();
   for (const c of courses) for (const e of c.events) {
@@ -214,40 +264,96 @@ export function drugHistories(courses: MedCourse[], items: MedItem[]): DrugHisto
     l.ids.add(c.id);
   }
   const fullLists = [...lists.entries()].filter(([, l]) => l.ids.size >= 3).sort((a, b) => a[1].date.localeCompare(b[1].date) || a[0] - b[0]);
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return courses.map((c) => {
-    const key = fold(c.events[0].quote.split(/[\s/(,]+/)[0] ?? "");
-    const names = new Set([fold(c.name.split(/[\s/(,]+/)[0]), key].filter((k) => k.length >= 4));
-    const named = (q: string) => { const f = fold(q); return [...names].some((n) => new RegExp(`(^|[^a-z])${n}`).test(f)); };
-    type Ev = HistoryEvent & { stop: boolean; order: number };
-    const evs: Ev[] = c.events.map((e) => ({ date: e.date, doc: e.doc, who: e.who, quote: e.quote, stop: STOP_RE.test(e.quote) && !PAUSE_RE.test(e.quote), order: 0 }));
-    // stops written outside the medication list: «vysadí Lozap», «Prestarium 5 mg nyní nebere»
+    const names = new Set<string>([fold(c.name.split(/[\s/(,]+/)[0]), ...c.brands.map((b) => fold(b)), ...c.events.map((e) => fold((e.drug ?? "").split(/[\s/(,]+/)[0] ?? "")), ...(c.drug_id ? ALIASES[c.drug_id] ?? [] : [])]
+      .filter((k) => k.length >= 2 && (k.length >= 4 || k.includes(" ") || /\d/.test(k))));
+    const alt = [...names].map(esc).join("|");
+    const near = (words: string) => new RegExp(`(?<!\\p{L})(?:${alt})[^.]{0,30}?${words}|${words}\\p{L}*\\s+(?:\\p{L}+\\s+){0,3}(?:${alt})(?!\\p{L})`, "iu");
+    const STOP = near(STOP_WORDS), PAUSE = near(PAUSE_WORDS), RESTART = near(RESTART_WORDS);
+    const isList = (doc: number) => (lists.get(doc)?.ids.size ?? 0) >= 2;
+    type Ev = HistoryEvent & { kind: "list" | "stop" | "pause" | "restart"; dose: string | null; list: boolean };
+    const evs: Ev[] = c.events.map((e) => {
+      const q = fold(e.quote);
+      const kind = STOP.test(q) && !PAUSE_RE.test(e.quote) ? "stop" : "list";
+      return { date: e.date, doc: e.doc, who: e.who, quote: e.quote, kind, dose: e.dose, list: isList(e.doc) };
+    });
+    // stops, pauses and new prescriptions written outside the medication list: «vysadí Lozap», «zapomněla užívat vit D»
     for (const i of items) {
-      if (i.section === "medication" || !STOP_RE.test(i.quote) || PAUSE_RE.test(i.quote) || !named(i.quote)) continue;
+      if (i.section === "medication" || !alt) continue;
       // a list of drugs ("FA: Furon, Xarelto, …") is not a stop
       if (/^\s*(?:FA|Farmaka|Medikace)\s*:/i.test(i.quote)) continue;
-      evs.push({ date: i.date, doc: i.doc, who: i.who, quote: i.quote, stop: true, order: 0 });
+      const q = fold(i.quote);
+      // forgot / ran out first: "došla Sorvasta, chvíli neužívali" is a pause, not a stop
+      const kind = PAUSE.test(q) ? "pause" : STOP.test(q) && !PAUSE_RE.test(i.quote) ? "stop" : RESTART.test(q) && i.section !== "anamnesis" ? "restart" : null;
+      if (kind) evs.push({ date: i.date, doc: i.doc, who: i.who, quote: i.quote, kind, dose: null, list: false });
     }
-    // on one date the list comes before the stop: "Verospiron 25 mg 1-0-0" then "Verospiron 25 mg vysadit"
-    evs.sort((a, b) => a.date.localeCompare(b.date) || Number(a.stop) - Number(b.stop) || a.doc - b.doc);
+    // on one date: the list, then the stop or pause, then the new prescription ("zapomněla užívat" → "začít znovu užívat")
+    const order = { list: 0, stop: 1, pause: 1, restart: 2 } as const;
+    evs.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind] || a.doc - b.doc);
     let on = false, first: HistoryEvent | null = null, lastTaken = "";
     const changes: DrugHistory["changes"] = [];
     let stoppedOn = "";
+    // dose: the last one accepted, per prescriber (another doctor copying an old list does not change it)
+    const doseBy = new Map<string, string>(), doseDoc = new Map<string, number>();
+    let lastAny: string | null = null;
+    const listEvs = evs.filter((e) => e.kind === "list" && e.dose);
     for (const e of evs) {
       const ev = { date: e.date, doc: e.doc, who: e.who, quote: e.quote };
-      if (e.stop) {
-        if (on || !first) { changes.push({ kind: "stop", ...ev }); on = false; stoppedOn = e.date; if (!first) first = ev; }
-      } else if (!on) {
-        // the same list that has the stop does not restart it
-        if (e.date === stoppedOn) continue;
+      if (e.kind === "stop" || e.kind === "pause") {
+        if (on || !first) { changes.push({ kind: e.kind, ...ev }); on = false; stoppedOn = e.date; if (!first) first = ev; }
+        continue;
+      }
+      if (!on) {
+        // the same list that has the stop does not restart it; a single line copied by another doctor does not either
+        if (e.date === stoppedOn && e.kind === "list") continue;
+        if (first && e.kind === "list" && !e.list && !RESTART.test(fold(e.quote))) continue;
         if (!first) first = ev; else changes.push({ kind: "restart", ...ev });
         on = true; lastTaken = e.date;
       } else lastTaken = e.date;
+      if (e.kind !== "list" || !e.dose) continue;
+      const key = e.who ?? "";
+      const prev = doseBy.get(key);
+      if (prev !== undefined && !sigDiffers(prev, e.dose)) lastAny = e.dose;
+      // the first list of this doctor: a change only when the line says so ("snížit na 75 ug"), against the last dose of anyone
+      if (prev === undefined) {
+        if (DOSE_WORDS_RE.test(e.quote) && lastAny && sigDiffers(lastAny, e.dose)) changes.push({ kind: "dose", prev: lastAny, dose: e.dose, ...ev });
+        doseBy.set(key, e.dose); doseDoc.set(key, e.doc); lastAny = e.dose; continue;
+      }
+      // two lines of one document with other doses ("Vigantol 5 kapek", "Vigantol 4 kapky") are not a change
+      if (doseDoc.get(key) === e.doc) continue;
+      lastAny = e.dose;
+      if (!sigDiffers(prev, e.dose)) continue;
+      // a new dose counts when the line says so, or when the next list of the same doctor keeps it (not a misprint)
+      const next = listEvs.find((x) => (x.who ?? "") === key && (x.date > e.date || (x.date === e.date && x.doc > e.doc)));
+      if (DOSE_WORDS_RE.test(e.quote) || !next || !sigDiffers(e.dose, next.dose)) {
+        changes.push({ kind: "dose", prev, dose: e.dose, ...ev });
+        doseBy.set(key, e.dose); doseDoc.set(key, e.doc);
+      }
     }
     let gone: DrugHistory["gone"] = null;
     if (on) {
       const missing = fullLists.find(([, l]) => l.date > lastTaken && !l.ids.has(c.id));
       if (missing) gone = { date: missing[1].date, doc: missing[0], last: lastTaken };
     }
-    return { course: c.id, first: first!, changes, gone, ongoing: on && !gone };
+    const mark = actual.find((a) => names.has(a.key)) ?? null;
+    const by_hand = mark ? { not_taking: mark.not_taking, dose: mark.dose, note: mark.note } : null;
+    const ongoing = by_hand ? !by_hand.not_taking : on && !gone;
+    return { course: c.id, first: first!, changes, gone, ongoing, by_hand };
   });
+}
+
+/**
+ * A course stopped by the doctor ("Glucophage vysadit") and another drug of its group started within 30 days of the
+ * stop ("Nově: Maysiglu") — the second replaced the first, even when a later document still copies the old name.
+ */
+export function applyStops(courses: MedCourse[], histories: DrugHistory[]): void {
+  for (const c of courses) {
+    if (!c.group || c.end) continue;
+    const h = histories.find((x) => x.course === c.id);
+    const stop = h?.changes.filter((x) => x.kind !== "dose").at(-1);
+    if (!stop || stop.kind !== "stop") continue;
+    const next = courses.find((o) => o !== c && o.group === c.group && Math.abs(Date.parse(o.events[0].date) - Date.parse(stop.date)) <= 30 * 86400000);
+    if (next) { c.end = stop.date; c.replaced_by = { id: next.id, name: next.name }; }
+  }
 }

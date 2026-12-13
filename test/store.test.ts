@@ -153,6 +153,18 @@ describe("drug taken every day from a date (set by hand)", () => {
   });
 });
 
+describe("how a drug is really taken, set by hand", () => {
+  it("is stored per drug by its first word without accents, replaced and removed", () => {
+    const s = openStore(":memory:");
+    const r = s.importConfirmed(lab());
+    s.setActualIntake(r.patientId, "Pregabalin", { dose: "75mg 0-0-1", not_taking: false, note: null });
+    s.setActualIntake(r.patientId, "Magnosolv sáčky", { dose: null, not_taking: true, note: "бросила" });
+    expect(s.actualIntake(r.patientId).map((a) => [a.key, a.dose, a.not_taking])).toEqual([["magnosolv", null, true], ["pregabalin", "75mg 0-0-1", false]]);
+    s.setActualIntake(r.patientId, "pregabalin", null);
+    expect(s.actualIntake(r.patientId).map((a) => a.key)).toEqual(["magnosolv"]);
+  });
+});
+
 describe("lines hidden by hand from the anamnesis and diagnoses blocks", () => {
   it("leaves them out of those blocks only, and can show them again", () => {
     const s = openStore(":memory:");
@@ -169,5 +181,45 @@ describe("lines hidden by hand from the anamnesis and diagnoses blocks", () => {
     expect(d.items.map((i) => i.quote)).toContain("Ci hepatis."); // the timeline keeps it
     s.setHistoryHidden(1, "anamnesis", "Ci hepatis.", false);
     expect(lines(buildDashboardData(s, 1).history.anamnesis)).toContain("Ci hepatis.");
+  });
+});
+
+describe("complaints block", () => {
+  it("collects the complaints of every conclusion into one list, each once", () => {
+    const s = openStore(":memory:");
+    s.importConfirmed(concl({ items: [
+      { section: "complaint", quote: "Pac. s bolestí P i L kolena.", icd10: null, drug: null, dose: null, page: 1 },
+      { section: "complaint", quote: "Asi rok necitlivost plosek.", icd10: null, drug: null, dose: null, page: 1 },
+      { section: "anamnesis", quote: "Operace 0", icd10: null, drug: null, dose: null, page: 1 },
+    ] }));
+    const d = buildDashboardData(s, 1);
+    expect(d.history.complaints.flatMap((x) => x.lines.map((l) => l.text)).sort()).toEqual(["Asi rok necitlivost plosek.", "Pac. s bolestí P i L kolena."]);
+    expect(d.history.anamnesis.flatMap((x) => x.lines.map((l) => l.text))).toEqual(["Operace 0"]);
+  });
+});
+
+describe("complaints in the patient's own words", () => {
+  it("are stored by hand in order, reach the dashboard data and can be removed", () => {
+    const s = openStore(":memory:");
+    const r = s.importConfirmed(lab());
+    const a = s.addOwnComplaint(r.patientId, " Боль в спине ", "2026-12-13");
+    s.addOwnComplaint(r.patientId, "Онемение ног", "2026-12-13");
+    expect(buildDashboardData(s, r.patientId).own_complaints.map((c) => c.text)).toEqual(["Боль в спине", "Онемение ног"]);
+    expect(s.removeOwnComplaint(r.patientId, a)).toBe(true);
+    expect(s.ownComplaints(r.patientId).map((c) => c.text)).toEqual(["Онемение ног"]);
+  });
+});
+
+describe("colour of a health group set by hand", () => {
+  it("changes only the status of that group for that patient, and can be removed", () => {
+    const s = openStore(":memory:");
+    const r = s.importConfirmed(lab());
+    const before = buildDashboardData(s, r.patientId).panels.find((p) => p.status !== "nodata")!;
+    s.setPanelStatus(r.patientId, before.id, "attention");
+    const after = buildDashboardData(s, r.patientId);
+    expect(after.panels.find((p) => p.id === before.id)).toMatchObject({ status: "attention", status_by_hand: true, findings: before.findings });
+    expect(after.cs.panels.find((p) => p.id === before.id)!.status).toBe("attention");
+    s.setPanelStatus(r.patientId, before.id, null);
+    expect(buildDashboardData(s, r.patientId).panels.find((p) => p.id === before.id)!.status).toBe(before.status);
   });
 });

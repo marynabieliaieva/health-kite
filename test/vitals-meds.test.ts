@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardioStudies, currentMedications, vitalsFromItems } from "../src/panels.js";
+import { cardioStudies, currentMedications, splitDrugLines, vitalsFromItems } from "../src/panels.js";
 import type { DashItem } from "../src/dashboard.js";
 
 const item = (date: string, doc: number, section: string, quote: string, drug: string | null = null, dose: string | null = null): DashItem =>
@@ -78,8 +78,72 @@ describe("current drug scheme", () => {
     expect(m.current[1].prev_dose).toEqual({ dose: "75 ug 1-0-0", date: "2026-01-12" });
     expect(m.earlier.map((d) => d.drug)).toEqual(["Caltrate"]);
   });
+  it("keeps the latest LIST as the scheme when a later document copies one drug of an old list (patient 4186)", () => {
+    const m = currentMedications([
+      item("2025-02-03", 7, "recommendation", "Zkusíme změnu medikace. Glucophage vysadit."),
+      item("2025-02-03", 7, "medication", "Nově: Maysiglu (sitagliptin) 100mg 1-0-0", "Maysiglu (sitagliptin)", "100mg 1-0-0"),
+      item("2026-10-14", 19, "medication", "Maysiglu/sitagliptin 100mg 1-0-0", "Maysiglu/sitagliptin", "100mg 1-0-0"),
+      item("2026-10-14", 19, "medication", "Caltrate vysadila - netoleruje. Lze užívat Calcium (vápník) 1 tbl/den 500mg.", "Calcium (vápník)", "1 tbl/den 500mg"),
+      item("2026-10-14", 19, "medication", "Pregabalin 75mg 2-0-3, Sorvasta 20mg 1-0-0", "Sorvasta", "20mg 1-0-0"),
+      item("2026-11-04", 31, "anamnesis", "FA: Thyroxin, Glucophage 500 1x1, hypolidemika"),
+      item("2026-11-04", 31, "medication", "Glucophage 500 1x1", "Glucophage", "500 1x1"),
+    ]);
+    expect(m.as_of).toBe("2026-10-14");
+    expect(m.doc).toBe(19);
+    expect(m.current.map((d) => d.drug)).toEqual(["Calcium (vápník)", "Maysiglu/sitagliptin", "Pregabalin", "Sorvasta"]);
+    expect(m.current.find((d) => d.drug === "Pregabalin")).toMatchObject({ dose: "75mg 2-0-3", quote: "Pregabalin 75mg 2-0-3" });
+    expect(m.later).toEqual([{ drug: "Glucophage", dose: "500 1x1", date: "2026-11-04", doc: 31, who: "dr",
+      stopped: { date: "2025-02-03", doc: 7, quote: "Zkusíme změnu medikace. Glucophage vysadit." } }]);
+    // "Caltrate vysadila … Calcium" stops Caltrate, not Calcium; Glucophage is not in «earlier» twice
+    expect(m.earlier.map((d) => d.drug)).toEqual([]);
+  });
+  it("splits a line of drugs with doses, and leaves a sentence alone", () => {
+    const [a, b] = splitDrugLines([item("2026-10-14", 19, "medication", "Pregabalin 75mg 2-0-3, Sorvasta 20mg 1-0-0", "Sorvasta", "20mg 1-0-0")]).slice(0, 2);
+    expect(a.drug).toBe("Sorvasta");
+    expect(b).toMatchObject({ drug: "Pregabalin", dose: "75mg 2-0-3", quote: "Pregabalin 75mg 2-0-3" });
+    expect(splitDrugLines([item("2023-02-17", 14, "medication", "ostatní medikace: Letrox 100, Rosucard 10, Detralex", "Letrox", "100")])).toHaveLength(1);
+    expect(splitDrugLines([item("2026-01-12", 10, "medication", "Letrox 100ug 1-0-0 - snížit na 75 ug 1-0-0", "Letrox", "75 ug 1-0-0")])).toHaveLength(1);
+  });
+  it("shows how the patient really takes a drug and leaves out what she does not take (set by hand)", () => {
+    const m = currentMedications([
+      item("2026-10-14", 19, "medication", "Pregabalin 75mg 2-0-3, Sorvasta 20mg 1-0-0", "Sorvasta", "20mg 1-0-0"),
+      item("2026-10-14", 19, "medication", "Magnosolv 1 sáč./den nově", "Magnosolv", "1 sáč./den"),
+    ], [
+      { key: "pregabalin", drug: "Pregabalin", dose: "75mg 0-0-1", not_taking: false, note: null },
+      { key: "magnosolv", drug: "Magnosolv", dose: null, not_taking: true, note: "плохо переносит, бросила" },
+    ]);
+    expect(m.current.map((d) => d.drug)).toEqual(["Pregabalin", "Sorvasta"]);
+    expect(m.current[0]).toMatchObject({ dose: "75mg 2-0-3", actual: { dose: "75mg 0-0-1", note: null } });
+    expect(m.current[1].actual).toBeNull();
+    expect(m.not_taking).toEqual([{ drug: "Magnosolv", dose: "1 sáč./den", note: "плохо переносит, бросила", last: "2026-10-14", doc: 19 }]);
+  });
+  it("adds the drugs marked by hand as taken that the latest list does not have", () => {
+    const m = currentMedications([
+      item("2026-10-07", 32, "medication", "Spánek: Zolpidem 1 tbl.", "Zolpidem", "1 tbl."),
+      item("2026-10-14", 19, "medication", "Letrox 100 ug 1-0-0", "Letrox", "100 ug 1-0-0"),
+      item("2026-10-14", 19, "medication", "Pregabalin 75mg 2-0-3, Sorvasta 20mg 1-0-0", "Sorvasta", "20mg 1-0-0"),
+    ], [
+      { key: "zolpidem", drug: "Zolpidem", dose: "1/2 tbl", not_taking: false, note: null },
+      { key: "guttalax", drug: "Guttalax", dose: null, not_taking: false, note: null },
+      { key: "letrox", drug: "Letrox", dose: null, not_taking: true, note: null },
+    ]);
+    expect(m.by_hand).toEqual([
+      { drug: "Guttalax", dose: null, note: null, seen: null },
+      { drug: "Zolpidem", dose: "1/2 tbl", note: null, seen: { dose: "1 tbl.", date: "2026-10-07", doc: 32 } },
+    ]);
+    expect(m.not_taking.map((d) => d.drug)).toEqual(["Letrox"]);
+  });
+  it("moves a later drug marked by hand as not taken out of «check whether she takes it»", () => {
+    const m = currentMedications([
+      item("2026-10-14", 19, "medication", "Letrox 100 ug 1-0-0", "Letrox", "100 ug 1-0-0"),
+      item("2026-10-14", 19, "medication", "Maysiglu/sitagliptin 100mg 1-0-0", "Maysiglu/sitagliptin", "100mg 1-0-0"),
+      item("2026-11-04", 31, "medication", "Glucophage 500 1x1", "Glucophage", "500 1x1"),
+    ], [{ key: "glucophage", drug: "Glucophage", dose: null, not_taking: true, note: "не подошёл, заменили на Maysiglu" }]);
+    expect(m.later).toEqual([]);
+    expect(m.not_taking).toEqual([{ drug: "Glucophage", dose: "500 1x1", note: "не подошёл, заменили на Maysiglu", last: "2026-11-04", doc: 31 }]);
+  });
   it("is empty without a medication list", () => {
-    expect(currentMedications([item("2026-01-01", 1, "finding", "x")])).toEqual({ as_of: null, doc: null, current: [], earlier: [] });
+    expect(currentMedications([item("2026-01-01", 1, "finding", "x")])).toEqual({ as_of: null, doc: null, current: [], earlier: [], later: [], not_taking: [], by_hand: [] });
   });
 });
 

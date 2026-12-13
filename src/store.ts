@@ -37,6 +37,34 @@ CREATE TABLE IF NOT EXISTS patient_height (
 
 -- A drug taken every day from from_date, set by hand when the documents disagree: a list still copied with
 -- "obden" (every other day) after that date is not shown in «Препараты и показатели» (the documents stay as they are).
+-- How the patient REALLY takes a drug, set by hand (the documents stay as they are): another dose
+-- ("Pregabalin 75mg 0-0-1" while the list says 2-0-3) or not taking it at all (Magnosolv). Used by «Принимает сейчас».
+CREATE TABLE IF NOT EXISTS med_actual (
+  patient_id  INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  drug_key    TEXT NOT NULL,              -- first word of the name, lower case, no accents ("pregabalin")
+  drug        TEXT NOT NULL,              -- as typed
+  dose        TEXT,                       -- real dose / scheme; NULL when only not_taking or a note
+  not_taking  INTEGER NOT NULL DEFAULT 0,
+  note        TEXT,
+  PRIMARY KEY (patient_id, drug_key)
+);
+
+-- The colour of a health group in «Состояние здоровья» set by hand for the patient (the findings stay as computed).
+CREATE TABLE IF NOT EXISTS panel_status (
+  patient_id  INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  panel       TEXT NOT NULL,              -- group id from panels.ts (glucose, lipids, ...)
+  status      TEXT NOT NULL CHECK (status IN ('alert','attention','ok')),
+  PRIMARY KEY (patient_id, panel)
+);
+
+-- Complaints in the patient's own words, written by hand (not from a document): shown first in «Жалобы».
+CREATE TABLE IF NOT EXISTS patient_complaints (
+  id          INTEGER PRIMARY KEY,
+  patient_id  INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  text        TEXT NOT NULL,
+  written_at  TEXT NOT NULL               -- ISO yyyy-mm-dd
+);
+
 CREATE TABLE IF NOT EXISTS med_daily_from (
   patient_id  INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
   drug_id     TEXT NOT NULL,              -- catalog id from medications.ts (statin, ...)
@@ -263,6 +291,12 @@ export interface ItemRow {
   document_id: number;
 }
 
+/** How a drug is really taken, set by hand (table med_actual). */
+export interface ActualIntake { key: string; drug: string; dose: string | null; not_taking: boolean; note: string | null }
+
+/** "Pregabalin", "Maysiglu/sitagliptin", "Calcium (vápník)" → the first word, lower case, no accents: the same key as the dashboard's drugKey. */
+export const intakeKey = (d: string) => d.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim().split(/[\s/(,]+/)[0] ?? "";
+
 export class Store {
   readonly db: DatabaseSync;
 
@@ -336,6 +370,50 @@ export class Store {
   setDailyFrom(patientId: number, drugId: string, from: string | null): void {
     if (from === null) this.db.prepare("DELETE FROM med_daily_from WHERE patient_id = ? AND drug_id = ?").run(patientId, drugId);
     else this.db.prepare("INSERT OR REPLACE INTO med_daily_from(patient_id, drug_id, from_date) VALUES (?, ?, ?)").run(patientId, drugId, from);
+  }
+
+  /** Colours of health groups set by hand: group id → alert | attention | ok. */
+  panelStatus(patientId: number): Record<string, string> {
+    const rows = this.db.prepare("SELECT panel, status FROM panel_status WHERE patient_id = ?").all(patientId) as { panel: string; status: string }[];
+    return Object.fromEntries(rows.map((r) => [r.panel, r.status]));
+  }
+
+  /** Set (or with null remove) the colour of a health group for the patient. */
+  setPanelStatus(patientId: number, panel: string, status: "alert" | "attention" | "ok" | null): void {
+    if (status === null) this.db.prepare("DELETE FROM panel_status WHERE patient_id = ? AND panel = ?").run(patientId, panel);
+    else this.db.prepare("INSERT OR REPLACE INTO panel_status(patient_id, panel, status) VALUES (?, ?, ?)").run(patientId, panel, status);
+  }
+
+  /** Complaints in the patient's own words, in the order written. */
+  ownComplaints(patientId: number): { id: number; text: string; date: string }[] {
+    return this.db.prepare("SELECT id, text, written_at AS date FROM patient_complaints WHERE patient_id = ? ORDER BY id")
+      .all(patientId) as unknown as { id: number; text: string; date: string }[];
+  }
+
+  addOwnComplaint(patientId: number, text: string, date = new Date().toISOString().slice(0, 10)): number {
+    const t = text.trim();
+    if (!t) throw new ImportError("Пустая жалоба");
+    return Number(this.db.prepare("INSERT INTO patient_complaints(patient_id, text, written_at) VALUES (?, ?, ?)").run(patientId, t, date).lastInsertRowid);
+  }
+
+  removeOwnComplaint(patientId: number, id: number): boolean {
+    return this.db.prepare("DELETE FROM patient_complaints WHERE patient_id = ? AND id = ?").run(patientId, id).changes > 0;
+  }
+
+  /** How the patient really takes drugs, set by hand. */
+  actualIntake(patientId: number): ActualIntake[] {
+    const rows = this.db.prepare("SELECT drug_key, drug, dose, not_taking, note FROM med_actual WHERE patient_id = ? ORDER BY drug_key")
+      .all(patientId) as { drug_key: string; drug: string; dose: string | null; not_taking: number; note: string | null }[];
+    return rows.map((r) => ({ key: r.drug_key, drug: r.drug, dose: r.dose, not_taking: !!r.not_taking, note: r.note }));
+  }
+
+  /** Set how a drug is really taken; null removes the mark. */
+  setActualIntake(patientId: number, drug: string, v: { dose: string | null; not_taking: boolean; note: string | null } | null): void {
+    const key = intakeKey(drug);
+    if (!key) throw new ImportError("Укажите название препарата");
+    if (v === null) this.db.prepare("DELETE FROM med_actual WHERE patient_id = ? AND drug_key = ?").run(patientId, key);
+    else this.db.prepare("INSERT OR REPLACE INTO med_actual(patient_id, drug_key, drug, dose, not_taking, note) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(patientId, key, drug.trim(), v.dose, v.not_taking ? 1 : 0, v.note);
   }
 
   /** Lines hidden by hand from the «Анамнез» / «Диагнозы» blocks. */
