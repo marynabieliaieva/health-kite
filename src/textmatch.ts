@@ -79,6 +79,13 @@ export function matchQuote(quote: string, tokens: TextToken[]): QuoteMatch {
   if (q.length === 0) return { score: 0, tokens: [] };
   const toks = tokens.filter((t) => normWord(t.text).length > 0);
   const p = toks.map((t) => normWord(t.text));
+  // OCR splits or misreads "HbA1c" ("HbA Tc", "HbA lc", "HbA Ic", "HbAlc"): bring it back to one word.
+  const hba = normWord("HbA1c");
+  const hbaStem = normWord("HbA");
+  for (let i = 0; i < p.length; i++) {
+    if (p[i] === hbaStem && i + 1 < p.length && /^[1іlт]с/.test(p[i + 1])) p[i] = hba;
+    else if (new RegExp(`^${hbaStem}[1іlт]с`).test(p[i])) p[i] = hba;
+  }
   // Words of the quote that stand on exactly one line of the page identify that line.
   const lineOf = (i: number) => `${toks[i].page}:${toks[i].line}`;
   const rare = q.filter((w) => {

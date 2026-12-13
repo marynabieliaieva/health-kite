@@ -158,6 +158,22 @@ export function locateRow(row: ExtractedRow, evidence: Evidence, valueTokens: Te
  * Rows come in document order, so the place is estimated from the nearest located rows on the same page
  * (between two of them, or beyond the last/first one with the same row pitch). Marked as an estimate.
  */
+/**
+ * Last resort for a row whose value OCR could not read (pale print): the line of its name, found by the
+ * name words alone. Used before the neighbour estimate, because the name is where the value stands.
+ */
+export function locateRowByName(row: ExtractedRow, evidence: Evidence): Bbox | null {
+  const words = nameWords(row.analyte);
+  if (!words.length) return null;
+  const nameTok = evidence.tokens.filter((t) => t.page === row.page && t.bbox && tokenMatchesName(t, words));
+  if (!nameTok.length) return null;
+  const lineOf = (n: TextToken) => nameTok.filter((m) => sameRow(m, n));
+  // The line that carries the most of the name's words; the first one on a tie.
+  const best = nameTok.reduce((a, n) => (words.filter((w) => lineOf(n).some((m) => tokenMatchesName(m, [w]))).length > words.filter((w) => lineOf(a).some((m) => tokenMatchesName(m, [w]))).length ? n : a));
+  const boxes = lineOf(best).map((t) => t.bbox!);
+  return { x0: Math.min(...boxes.map((b) => b.x0)), y0: Math.min(...boxes.map((b) => b.y0)), x1: Math.max(...boxes.map((b) => b.x1)), y1: Math.max(...boxes.map((b) => b.y1)) };
+}
+
 export function estimateMissingBoxes(rows: VerifiedRow[], maxGap = 4): void {
   const cy = (b: Bbox) => (b.y0 + b.y1) / 2;
   // A box shared by two rows ("Vápník" matched onto the "Vápník ionizovaný" line) is not a reliable anchor.
@@ -468,6 +484,14 @@ export function verify(passes: Extraction[], evidence: Evidence): { rows: Verifi
       checks,
       status: !hasError && !hasWarn && grounded ? "confirmed" : "needs_review",
     };
+  });
+  rows.forEach((r) => {
+    if (r.rowBox) return;
+    const box = locateRowByName({ analyte: r.analyte, page: r.page } as ExtractedRow, evidence);
+    if (box) {
+      r.rowBox = box;
+      r.rowBoxEstimated = true;
+    }
   });
   estimateMissingBoxes(rows);
   const docChecks = documentChecks(rows);
