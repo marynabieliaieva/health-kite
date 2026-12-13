@@ -98,6 +98,8 @@ npm run db -- import out\confirmed.json        # добавить (можно н
 npm run db -- overview                         # все показатели, диагнозы, препараты
 npm run db -- series hgb                       # динамика гемоглобина (или: series Глюкоза)
 npm run db -- docs                             # список документов
+npm run db -- height 187                       # рост на всё время (заменяет напечатанный в осмотрах, по нему считается ИМТ)
+npm run db -- height 186 --from 2025           # рост с 2025 года; без числа — показать, --remove --from 2025 — убрать, --clear — всё
 npm run db -- patients                         # список пациентов
 npm run db -- delete 7                         # удалить ошибочно добавленный документ
 ```

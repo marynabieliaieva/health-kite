@@ -26,6 +26,15 @@ CREATE TABLE IF NOT EXISTS patient_profile (
   insurance_last4 TEXT CHECK (insurance_last4 GLOB '[0-9][0-9][0-9][0-9]')
 );
 
+-- Height set by hand, by period: valid from from_date until the next entry (the earliest also covers older dates).
+-- It wins over the height printed in the examinations; BMI is computed from it.
+CREATE TABLE IF NOT EXISTS patient_height (
+  patient_id  INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  from_date   TEXT NOT NULL,              -- ISO yyyy-mm-dd
+  height_cm   REAL NOT NULL CHECK (height_cm BETWEEN 50 AND 250),
+  PRIMARY KEY (patient_id, from_date)
+);
+
 CREATE TABLE IF NOT EXISTS documents (
   id               INTEGER PRIMARY KEY,
   patient_id       INTEGER NOT NULL REFERENCES patients(id),
@@ -285,6 +294,22 @@ export class Store {
     const cur = this.getProfile(patientId);
     this.db.prepare("INSERT OR REPLACE INTO patient_profile(patient_id, sex, insurance_last4) VALUES (?, ?, ?)")
       .run(patientId, p.sex !== undefined ? p.sex : cur.sex, p.insurance_last4 !== undefined ? p.insurance_last4 : cur.insurance_last4);
+  }
+
+  /** Heights set by hand, oldest period first. */
+  heights(patientId: number): { from: string; cm: number }[] {
+    return this.db.prepare("SELECT from_date AS \"from\", height_cm AS cm FROM patient_height WHERE patient_id = ? ORDER BY from_date")
+      .all(patientId) as unknown as { from: string; cm: number }[];
+  }
+
+  /** Set the height from a date on (an entry with the same date is replaced); cm null removes that entry. */
+  setHeight(patientId: number, from: string, cm: number | null): void {
+    if (cm === null) this.db.prepare("DELETE FROM patient_height WHERE patient_id = ? AND from_date = ?").run(patientId, from);
+    else this.db.prepare("INSERT OR REPLACE INTO patient_height(patient_id, from_date, height_cm) VALUES (?, ?, ?)").run(patientId, from, cm);
+  }
+
+  clearHeights(patientId: number): void {
+    this.db.prepare("DELETE FROM patient_height WHERE patient_id = ?").run(patientId);
   }
 
   private resolvePatient(name: string | null, birth: string | null, opts: ImportOptions): { id: number; created: boolean } {

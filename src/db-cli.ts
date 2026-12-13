@@ -9,13 +9,14 @@ import { ANALYTES, findAnalyte } from "./analytes.js";
 import { renderDashboard, type DashboardData } from "./dashboard.js";
 import { buildReviewInput, createClaudeReviewer, verifyReview, type VerifiedReview } from "./review.js";
 import { createClaudeResearchModels, findResearch, PubMed, type ResearchResult } from "./research.js";
-import { ImportError, openStore, type Store } from "./store.js";
+import { ImportError, openStore, parseDocDate, type Store } from "./store.js";
 
 const USAGE = `Команды (npm run db -- ...):
   import <confirmed.json ...> [--patient ID] [--date ДД.ММ.ГГГГ] [--force]   добавить подтверждённые данные
   import-auto <out/документ.json ...> [...]                            предпросмотр: добавить только прошедшее все автопроверки, без проверки человеком
   patients                                                            список пациентов
   profile    [--sex female|male] [--insurance 1234]                   пол и 4 последние цифры страховки (в сводке вместо имени)
+  height     [<см>] [--from 2025|ГГГГ-ММ-ДД] [--remove] [--clear]    рост по периодам (вместо напечатанного; по нему ИМТ)
   docs       [--patient ID]                                           документы пациента
   overview   [--patient ID]                                           все показатели, диагнозы, препараты
   series <показатель> [--patient ID]                                  динамика одного показателя (hgb, glucose, "Гемоглобин"...)
@@ -31,7 +32,7 @@ const flags: Record<string, string | boolean> = {};
 const pos: string[] = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
-  if (a === "--force") flags.force = true;
+  if (a === "--force" || a === "--remove" || a === "--clear") flags[a.slice(2)] = true;
   else if (a.startsWith("--")) flags[a.slice(2)] = args[++i];
   else pos.push(a);
 }
@@ -159,6 +160,27 @@ async function main(): Promise<void> {
         if (sex !== undefined || ins !== undefined) store.setProfile(pid, { sex: sex as "female" | "male" | undefined, insurance_last4: ins });
         const p = store.getProfile(pid);
         console.log(`Пациент ${pid}: пол ${p.sex === "female" ? "женский" : p.sex === "male" ? "мужской" : "не указан"}, страховка …${p.insurance_last4 ?? "не указана"}`);
+        break;
+      }
+      case "height": {
+        // npm run db -- height 187 (from the start)   |   height 186 --from 2025   |   height --remove --from 2025   |   height --clear
+        const pid = patientId(store);
+        if (flags.clear !== undefined) store.clearHeights(pid);
+        else if (rest[0] !== undefined || flags.remove !== undefined) {
+          const raw = (flags.from as string | undefined) ?? "0000-01-01";
+          const from = /^\d{4}$/.test(raw) ? `${raw}-01-01` : /^\d{4}-\d{2}$/.test(raw) ? `${raw}-01` : /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : parseDocDate(raw);
+          if (!from) throw new ImportError("--from: год (2025), ГГГГ-ММ-ДД или ДД.ММ.ГГГГ");
+          if (flags.remove !== undefined) store.setHeight(pid, from, null);
+          else {
+            const cm = Number(String(rest[0]).replace(",", "."));
+            if (!(cm >= 50 && cm <= 250)) throw new ImportError("Рост в сантиметрах, например: height 187");
+            store.setHeight(pid, from, cm);
+          }
+        }
+        const hs = store.heights(pid);
+        if (!hs.length) console.log(`Пациент ${pid}: рост не задан — берётся из осмотров`);
+        else for (const [n, h] of hs.entries())
+          console.log(`  ${h.cm} см  ${n > 0 ? `с ${h.from}` : hs[1] ? `до ${hs[1].from}` : "всё время"}`);
         break;
       }
       case "dashboard": {

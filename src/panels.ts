@@ -383,24 +383,45 @@ export interface VitalRow {
   bmi_calc: boolean;
   /** Height taken from the nearest other examination (this one did not print it). */
   height_borrowed: boolean;
+  /** Height set by hand in the database for this period (it wins over the printed one; BMI recomputed from it). */
+  height_set: boolean;
 }
+
+/** A height set by hand: valid from `from` (ISO date) until the next entry. */
+export interface KnownHeight { from: string; cm: number }
 
 const num = (s: string) => parseFloat(s.replace(",", "."));
 const within = (v: number, lo: number, hi: number) => (v >= lo && v <= hi ? v : null);
 
+/** The hand-set height for a date: the latest entry that starts on or before it; the earliest entry also covers older dates. */
+export function heightOn(known: KnownHeight[], date: string): number | null {
+  if (!known.length) return null;
+  const sorted = [...known].sort((a, b) => a.from.localeCompare(b.from));
+  let h = sorted[0].cm;
+  for (const k of sorted) if (k.from <= date) h = k.cm;
+  return h;
+}
+
 /** Everything the examination lines say about pressure, pulse, height, weight and BMI, one row per document and date, newest first. */
-export function vitalsFromItems(items: DashItem[]): VitalRow[] {
+export function vitalsFromItems(items: DashItem[], known: KnownHeight[] = []): VitalRow[] {
   const rows = new Map<string, VitalRow & { _bmiPrinted: boolean }>();
   for (const i of items) {
     const q = i.quote;
-    const bp = /(?:\bTK\b|\btlak\b|krevn[ií]\s+tlak|давлен\w*|\bтиск\b|\bBP\b)\s*[:=]?\s*~?\s*(\d{2,3})\s*\/\s*(\d{2,3})/i.exec(q);
-    const pulse = /\bP\b\s*:?\s*~?\s*(\d{2,3})/.exec(q) ?? /(?:puls|пульс\w*)\s*:?\s*~?\s*(\d{2,3})/i.exec(q);
-    const height = /(?:výška|vyska|рост|зріст|height)\s*:?\s*~?\s*(\d{2,3}(?:[.,]\d+)?)/i.exec(q);
-    const weight = /(?:váha|vaha|hmotnost|вес|вага|масса тела|weight)\s*:?\s*~?\s*(\d{2,3}(?:[.,]\d+)?)\s*(?:kg|кг)/i.exec(q);
+    // "TK 94/69", and a range as printed: "Tlak : 85-90/55-60"
+    const bp = /(?:\bTK\b|\btlak\b|krevn[ií]\s+tlak|давлен\w*|\bтиск\b|\bBP\b)\s*[:=]?\s*~?\s*(\d{2,3})(?:\s*-\s*(\d{2,3}))?\s*\/\s*(\d{2,3})(?:\s*-\s*(\d{2,3}))?/i.exec(q);
+    const pulse = /\bP\b\s*:?\s*~?\s*(\d{2,3})/.exec(q) ?? /(?:puls|пульс\w*|\btep\b)\s*:?\s*~?\s*(\d{2,3})/i.exec(q);
+    // Unlabeled "187 cm 82 kg" / "91kg 183cm" counts only when the line has both (a lone "120 cm" may be anything).
+    const bareH = /(?<![\d.,])(\d{3}(?:[.,]\d+)?)\s*cm\b(?!\s*\/)/i.exec(q), bareW = /(?<![\d.,/])(\d{2,3}(?:[.,]\d+)?)\s*kg\b/i.exec(q);
+    const both = bareH && bareW;
+    const height = /(?:výška|vyska|рост|зріст|height)\s*:?\s*~?\s*(\d{2,3}(?:[.,]\d+)?)/i.exec(q) ?? (both ? bareH : null);
+    // After a weight label the unit may be left out ("váha 94"), but not another unit ("hmotnost 55 g").
+    const weight = /(?:váha|vaha|hmotnost|вес|вага|масса тела|weight)\s*:?\s*~?\s*(\d{2,3}(?:[.,]\d+)?)(?!\s*(?:g|gr|mg|ml|cm|mm)\b)(?![\d.,])/i.exec(q) ?? (both ? bareW : null);
     const bmi = /(?:BMI|ИМТ)\s*:?\s*~?\s*(\d{2}(?:[.,]\d+)?)/i.exec(q);
-    const sys = bp ? within(+bp[1], 60, 260) : null, dia = bp ? within(+bp[2], 30, 160) : null;
+    const ok = (x: string | undefined, lo: number, hi: number) => (x === undefined ? true : within(+x, lo, hi) !== null);
+    const sys = bp ? within(+bp[1], 60, 260) : null, dia = bp ? within(+bp[3], 30, 160) : null;
+    const rangeOk = bp ? ok(bp[2], 60, 260) && ok(bp[4], 30, 160) && (!bp[2] || +bp[2] > +bp[1]) && (!bp[4] || +bp[4] > +bp[3]) : false;
     const v = {
-      bp: sys !== null && dia !== null && sys > dia ? `${sys}/${dia}` : null,
+      bp: bp && sys !== null && dia !== null && sys > dia && rangeOk ? `${sys}${bp[2] ? `-${bp[2]}` : ""}/${dia}${bp[4] ? `-${bp[4]}` : ""}` : null,
       pulse: pulse ? within(+pulse[1], 30, 220) : null,
       height: height ? within(num(height[1]), 100, 230) : null,
       weight: weight ? within(num(weight[1]), 20, 300) : null,
@@ -408,12 +429,24 @@ export function vitalsFromItems(items: DashItem[]): VitalRow[] {
     };
     if (v.bp === null && v.pulse === null && v.height === null && v.weight === null && v.bmi === null) continue;
     const key = `${i.date}|${i.doc}`;
-    const r = rows.get(key) ?? { date: i.date, doc: i.doc, bp: null, pulse: null, height: null, weight: null, bmi: null, bmi_calc: false, height_borrowed: false, _bmiPrinted: false };
+    const r = rows.get(key) ?? { date: i.date, doc: i.doc, bp: null, pulse: null, height: null, weight: null, bmi: null, bmi_calc: false, height_borrowed: false, height_set: false, _bmiPrinted: false };
     r.bp ??= v.bp; r.pulse ??= v.pulse; r.height ??= v.height; r.weight ??= v.weight;
     if (v.bmi !== null && !r._bmiPrinted) { r.bmi = v.bmi; r._bmiPrinted = true; }
     rows.set(key, r);
   }
   const list = [...rows.values()];
+  if (known.length) {
+    // The height set by hand is the truth for its period: it replaces the printed one, and BMI is computed from it.
+    for (const r of list) {
+      r.height = heightOn(known, r.date);
+      r.height_set = true;
+      if (r.weight !== null) { r.bmi = Math.round((r.weight / (r.height! / 100) ** 2) * 10) / 10; r.bmi_calc = true; }
+      else if (r._bmiPrinted) r.bmi_calc = false;
+    }
+    return list
+      .map(({ _bmiPrinted, ...r }) => (void _bmiPrinted, r))
+      .sort((a, b) => b.date.localeCompare(a.date) || b.doc - a.doc);
+  }
   const withHeight = list.filter((r) => r.height !== null);
   const day = (d: string) => Date.parse(`${d}T00:00:00Z`);
   for (const r of list) {
