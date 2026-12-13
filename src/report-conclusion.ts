@@ -1,6 +1,7 @@
 // Review page for doctor's conclusions and imaging reports: every statement as a quote,
 // with its place in the original and the result of the checks.
 import { esc, stripCrop } from "./report.js";
+import { icdTitle, lineCodes } from "./icd10.js";
 import type { ConclusionResult, ConclusionSection } from "./types.js";
 
 const SECTION_TITLES: Record<ConclusionSection, string> = {
@@ -28,7 +29,7 @@ export async function renderConclusionReport(result: ConclusionResult): Promise<
           const issues = it.checks.filter((c) => c.level !== "ok").map((c) => `<li class="${c.level}">${esc(c.message)}</li>`).join("");
           const oks = it.checks.filter((c) => c.level === "ok").map((c) => esc(c.message)).join(" · ");
           const extra = [
-            it.icd10 ? `МКБ-10: <b>${esc(it.icd10)}</b>` : "",
+            lineCodes(it.icd10, it.quote).length ? `МКБ-10: ${lineCodes(it.icd10, it.quote).map((c) => `<b>${esc(c)}</b> — ${esc(icdTitle(c))}`).join("; ")}` : it.icd10 ? `МКБ-10: <b>${esc(it.icd10)}</b>` : "",
             it.drug ? `препарат: <b>${esc(it.drug)}</b>` : "",
             it.dose ? `доза: <b>${esc(it.dose)}</b>` : "",
           ]

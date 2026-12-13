@@ -6,6 +6,7 @@ import type { VerifiedReview } from "./review.js";
 import type { ResearchResult } from "./research.js";
 import { beforeAfter, buildCourses, type BeforeAfter, type MedCourse } from "./medications.js";
 import { categorize } from "./categories.js";
+import { icdTitles, lineCodes } from "./icd10.js";
 import { ANALYTES, normalizeUnit } from "./analytes.js";
 import { cardioStudies, computeIndices, currentMedications, doctorDiagnoses, historyByDocument, summarizePanels, vitalsFromItems, type CardioEntry, type HistoryDocEntry, type MedsNow, type PanelSummary, type VitalRow } from "./panels.js";
 
@@ -96,6 +97,10 @@ export interface DashboardData {
   doc_links?: Record<number, string>;
   /** Russian text for what the documents print in another language (quotes, doses, analyte names, units, specialties). */
   ru: Record<string, string>;
+  /** Official ICD-10 titles (Russian, Czech) of the codes the documents print. */
+  icd: Record<string, { ru: string; cs: string }>;
+  /** Statement text → the ICD-10 codes it carries (its own field and the ones written in the text). */
+  icd_codes: Record<string, string[]>;
   /** Every drug × analyte pair: last value before the first prescription and values after it. */
   links: BeforeAfter[];
   /** Latest saved review; `stale` = the data changed after it was written. */
@@ -243,6 +248,8 @@ export function buildDashboardData(store: Store, patientId: number): DashboardDa
     vitals: vitalsFromItems(items, store.heights(patientId)),
     cardio: cardioStudies(items, store.translations("ru")),
     ru: store.translations("ru"),
+    icd: icdTitles(items.flatMap((i) => lineCodes(i.icd10, i.quote))),
+    icd_codes: Object.fromEntries(items.map((i) => [i.quote, lineCodes(i.icd10, i.quote)] as const).filter(([, c]) => c.length)),
     history: (() => {
       const rows = store.items(patientId, ["anamnesis", "diagnosis"]);
       const ru = store.translations("ru");
@@ -547,6 +554,11 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   function L(ru) { return LANG === "cs" && ru !== undefined && ru !== null && CS[ru] !== undefined ? CS[ru] : ru; }
   /** Text from the documents (Czech) in Russian mode: its stored Russian translation; as printed in Czech mode or without one. */
   function T(x) { return LANG === "ru" && x && DATA.ru && DATA.ru[x] !== undefined ? DATA.ru[x] : x; }
+  /** "I50.9 — Сердечная недостаточность неуточнённая": each code of a line (its own and those in its text) with the official title. */
+  function icdText(code, text) {
+    var codes = (DATA.icd_codes && text !== undefined && DATA.icd_codes[text]) || (code ? [code] : []);
+    return codes.map(function (c) { var t = DATA.icd && DATA.icd[c]; return t ? c + " — " + t[LANG] : c; }).join("; ");
+  }
   /** L() with {0}, {1}… filled in. */
   function LF(ru) { var s = L(ru); for (var i = 1; i < arguments.length; i++) s = s.split("{" + (i - 1) + "}").join(arguments[i]); return s; }
   function labOf(p) { return p.lab ? L(p.lab) : p.lab; }
@@ -946,11 +958,11 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   var HTXT = {
     ru: { anamnesis: "Анамнез", diagnoses: "Диагнозы", noDoctor: "Врач не указан в документе",
       noteA: "Из заключений всех врачей одним списком, от новых записей к старым. Повторы убраны: каждая запись показана один раз — самая ранняя, с датой и ссылкой на документ. Это пересказ записей, не оценка.",
-      noteD: "Только то, что записал врач в заключении, — от всех врачей одним списком, от новых записей к старым. Повторы убраны: каждый диагноз показан один раз — самая ранняя запись, с датой и ссылкой на документ. Коды МКБ-10 — как напечатаны.",
+      noteD: "Только то, что записал врач в заключении, — от всех врачей одним списком, от новых записей к старым. Повторы убраны: каждый диагноз показан один раз — самая ранняя запись, с датой и ссылкой на документ. Коды МКБ-10 — как напечатаны, рядом официальное название кода.",
       none: "В подтверждённых заключениях нет записей." },
     cs: { anamnesis: "Anamnéza", diagnoses: "Diagnózy", noDoctor: "Lékař v dokumentu neuveden",
       noteA: "Ze zpráv všech lékařů v jednom seznamu, od nejnovějších záznamů po nejstarší. Opakování jsou odstraněna: každý záznam je uveden jednou — ten nejstarší, s datem a odkazem na dokument. Text je opis originálu.",
-      noteD: "Pouze to, co lékař zapsal ve zprávě, — od všech lékařů v jednom seznamu, od nejnovějších záznamů po nejstarší. Opakování jsou odstraněna: každá diagnóza je uvedena jednou — nejstarší záznam, s datem a odkazem na dokument. Kódy MKN-10 jsou uvedeny tak, jak jsou v dokumentu.",
+      noteD: "Pouze to, co lékař zapsal ve zprávě, — od všech lékařů v jednom seznamu, od nejnovějších záznamů po nejstarší. Opakování jsou odstraněna: každá diagnóza je uvedena jednou — nejstarší záznam, s datem a odkazem na dokument. Kódy MKN-10 jsou uvedeny tak, jak jsou v dokumentu, vedle nich oficiální název kódu.",
       none: "V potvrzených zprávách nejsou žádné záznamy." }
   };
   /** Anamnesis or diagnoses: one list across doctors, each statement at its earliest record, with the link to its document. */
@@ -970,7 +982,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       // the statements of one document together: one date, one link, each statement on its own line
       var many = e.lines.length > 1;
       e.lines.forEach(function (x) {
-        var t = (LANG === "ru" && x.ru ? x.ru : T(x.text)) + (x.icd10 ? " [" + x.icd10 + "]" : "");
+        var t = (LANG === "ru" && x.ru ? x.ru : T(x.text)) + (icdText(x.icd10, x.text) ? " [" + icdText(x.icd10, x.text) + "]" : "");
         if (many) li.appendChild(el("span", { class: "hl" }, t)); else li.appendChild(document.createTextNode(t));
       });
       var src = el("span", { class: "src" });
@@ -1727,7 +1739,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
         var ul = el("ul");
         xs.forEach(function (i) {
           var li = el("li", null, "«" + T(i.quote) + "»");
-          if (i.icd10) li.appendChild(el("span", { class: "muted" }, L(" · МКБ-10 ") + i.icd10));
+          if (icdText(i.icd10, i.quote)) li.appendChild(el("span", { class: "muted" }, L(" · МКБ-10 ") + icdText(i.icd10, i.quote)));
           ul.appendChild(li);
         });
         d.appendChild(ul);
