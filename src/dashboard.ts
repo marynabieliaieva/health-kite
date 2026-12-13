@@ -354,7 +354,9 @@ details.sec[open] > summary .sectg::after { content: "▴"; }
 details.sec > summary:hover .sectg, details.sec > summary:focus-visible .sectg { border-color: var(--series-1); }
 .sectg .o { display: none; } details.sec[open] > summary .sectg .o { display: inline; } details.sec[open] > summary .sectg .c { display: none; }
 .secend { display: flex; justify-content: center; margin: 14px 0 6px; }
-.secclose { min-height: 44px; padding: 0 22px; border-radius: 999px; font-size: 14px; }
+.secclose { -webkit-appearance: none; appearance: none; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 22px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); font: inherit; font-size: 14px; font-weight: 600; box-shadow: none; cursor: pointer; }
+.secclose:hover, .secclose:focus-visible { border-color: var(--series-1); }
+.secclose:active { background: var(--band); }
 .sub { color: var(--text-secondary); margin: 2px 0 16px; }
 .filters { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
 .filters select, .filters button { font: inherit; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
