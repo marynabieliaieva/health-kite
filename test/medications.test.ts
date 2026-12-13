@@ -116,3 +116,11 @@ describe("medications in the dashboard and the review", () => {
     });
   });
 });
+
+describe("statin brand names", () => {
+  it("Sortis is atorvastatin, like Atoris", async () => {
+    const { findDrug } = await import("../src/medications.js");
+    expect(findDrug("Sortis 10 0-0-1")?.id).toBe("statin");
+    expect(findDrug("Sortis/Atoris 10 0-0-1")?.id).toBe("statin");
+  });
+});

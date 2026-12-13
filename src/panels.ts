@@ -33,16 +33,16 @@ export const PANELS: PanelDef[] = [
     cs: { title: "Cholesterol a tuky", about: "LDL je „špatný“ cholesterol, HDL „dobrý“, non-HDL — všechno kromě dobrého; triglyceridy jsou tuky v krvi. Indexy spočítal program z těchto hodnot." },
     members: ["chol", "ldl", "hdl", "non_hdl", "tg", "chol_hdl", "ldl_hdl", "aip"],
   },
+  { id: "kidney", title: "Почки", about: "Креатинин, мочевина и посчитанная лабораторией скорость фильтрации (eGFR).",
+    cs: { title: "Ledviny", about: "Kreatinin, urea a glomerulární filtrace (eGFR) spočítaná laboratoří." }, members: ["creat", "urea", "egfr", "uric"] },
+  { id: "liver", title: "Печень", about: "Ферменты печени (АЛТ, АСТ, ГГТ, ЩФ) и билирубин.",
+    cs: { title: "Játra", about: "Jaterní enzymy (ALT, AST, GGT, ALP) a bilirubin." }, members: ["alt", "ast", "ggt", "alp", "bili_total", "bili_direct", "protein_total"] },
   {
     id: "inflammation", title: "Лейкоциты и воспаление",
     about: "Лейкоциты и их виды подсказывают характер воспаления: нейтрофилы чаще растут при бактериальном, лимфоциты — при вирусном, эозинофилы — при аллергии и паразитах; СРБ и СОЭ — общие маркеры воспаления. NLR — соотношение нейтрофилов и лимфоцитов, посчитано программой.",
     cs: { title: "Leukocyty a zánět", about: "Leukocyty a jejich druhy napovídají povaze zánětu: neutrofily rostou spíše při bakteriálním, lymfocyty při virovém, eozinofily při alergii a parazitech; CRP a sedimentace jsou obecné ukazatele zánětu. NLR je poměr neutrofilů a lymfocytů, spočítal program." },
     members: ["wbc", "neut_pct", "lymph_pct", "mono_pct", "eos_pct", "baso_pct", "crp", "esr", "ddimer"],
   },
-  { id: "liver", title: "Печень", about: "Ферменты печени (АЛТ, АСТ, ГГТ, ЩФ) и билирубин.",
-    cs: { title: "Játra", about: "Jaterní enzymy (ALT, AST, GGT, ALP) a bilirubin." }, members: ["alt", "ast", "ggt", "alp", "bili_total", "bili_direct", "protein_total"] },
-  { id: "kidney", title: "Почки", about: "Креатинин, мочевина и посчитанная лабораторией скорость фильтрации (eGFR).",
-    cs: { title: "Ledviny", about: "Kreatinin, urea a glomerulární filtrace (eGFR) spočítaná laboratoří." }, members: ["creat", "urea", "egfr", "uric"] },
   { id: "glucose", title: "Сахар", about: "Глюкоза натощак и гликированный гемоглобин (средний сахар за 2–3 месяца).",
     cs: { title: "Cukr", about: "Glukóza nalačno a glykovaný hemoglobin (průměrná hladina cukru za 2–3 měsíce)." }, members: ["glucose", "hba1c"] },
 ];
@@ -144,6 +144,8 @@ function ratio(a?: Val, b?: Val): { v: number; doc: number } | null {
 
 export interface PanelFinding {
   level: "out" | "trend" | "ok";
+  /** Out of range in the last analysis AND in the one before: the deviation holds, not a single result. */
+  persistent?: boolean;
   text: string;
 }
 
@@ -151,13 +153,17 @@ export interface PanelSummary {
   id: string;
   title: string;
   about: string;
-  status: "attention" | "ok" | "nodata";
+  /** alert (lipids and glucose only): a deviation that holds (last two analyses out of range); attention: any other deviation, now or before. */
+  status: "alert" | "attention" | "ok" | "nodata";
   findings: PanelFinding[];
   /** Series keys of this group: measured analytes and computed indices. */
   keys: string[];
 }
 
 const fmtDate = (iso: string) => iso.split("-").reverse().join(".");
+
+/** Groups whose card turns red «внимание» when a deviation holds over the last two analyses. */
+const ALERT_PANELS = ["lipids", "glucose"];
 
 export function summarizePanels(series: DashSeries[], computed: DashSeries[], lang: Lang = "ru"): PanelSummary[] {
   const cs = lang === "cs";
@@ -178,6 +184,7 @@ export function summarizePanels(series: DashSeries[], computed: DashSeries[], la
         const prev = pts.length > 1 ? pts[pts.length - 2] : null;
         findings.push({
           level: "out",
+          persistent: !!prev?.out,
           text: cs
             ? `${name}: ${dir(last.out)} normou — ${last.text}${unit} (${fmtDate(last.date)})${prev ? `, předtím ${prev.text} (${fmtDate(prev.date)})${prev.out ? ", také mimo normu" : ""}` : ""}`
             : `${name}: ${dir(last.out)} нормы — ${last.text}${unit} (${fmtDate(last.date)})${prev ? `, до этого ${prev.text} (${fmtDate(prev.date)})${prev.out ? ", тоже вне нормы" : ""}` : ""}`,
@@ -201,7 +208,8 @@ export function summarizePanels(series: DashSeries[], computed: DashSeries[], la
       id: panel.id,
       title: cs ? panel.cs.title : panel.title,
       about: cs ? panel.cs.about : panel.about,
-      status: members.length === 0 ? "nodata" : findings.some((f) => f.level !== "ok") ? "attention" : "ok",
+      // red «внимание» only for cholesterol and sugar; other groups stay «есть отклонения»
+      status: members.length === 0 ? "nodata" : ALERT_PANELS.includes(panel.id) && findings.some((f) => f.persistent) ? "alert" : findings.some((f) => f.level !== "ok") ? "attention" : "ok",
       findings,
       keys: [...members.map((s) => s.key), ...calc.map((c) => c.key)],
     };
@@ -466,6 +474,8 @@ export function heightOn(known: KnownHeight[], date: string): number | null {
 export function vitalsFromItems(items: DashItem[], known: KnownHeight[] = []): VitalRow[] {
   const rows = new Map<string, VitalRow & { _bmiPrinted: boolean }>();
   for (const i of items) {
+    // the history of past visits ("7/24 … TK 95/70, váha 88kg") is not a measurement on this document's date
+    if (i.section === "anamnesis") continue;
     const q = i.quote;
     // "TK 94/69", and a range as printed: "Tlak : 85-90/55-60"
     const bp = /(?:\bTK\b|\btlak\b|krevn[ií]\s+tlak|давлен\w*|\bтиск\b|\bBP\b)\s*[:=]?\s*~?\s*(\d{2,3})(?:\s*-\s*(\d{2,3}))?\s*\/\s*(\d{2,3})(?:\s*-\s*(\d{2,3}))?/i.exec(q);
@@ -587,4 +597,84 @@ export function cardioStudies(items: DashItem[], ru: Record<string, string> = {}
     });
   }
   return list.filter((e) => e.lines.length).sort((a, b) => b.date.localeCompare(a.date) || b.doc - a.doc || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+}
+
+// ---------- ultrasound of the other organs (everything but the heart): abdomen, kidneys, prostate, scrotum, thyroid… ----------
+
+export type UsgOrgan = "liver" | "gallbladder" | "spleen" | "pancreas" | "aorta" | "kidneys" | "bladder" | "prostate" | "scrotum" | "pelvis" | "thyroid" | "breast" | "vessels" | "nodes" | "abdomen";
+export interface UsgEntry { date: string; doc: number; organs: UsgOrgan[]; lines: CardioLine[] }
+
+/** A line that opens an ultrasound description: "USG břicha 7/22", "USG skrota:", "sonograficky", "UZ břicha". */
+const USG_START_RE = /\bUSG\b|\bUZ\b|\bSONO\b|sonograf|ultrazvuk|ultrasonograf|\bsono\b|УЗИ|УЗД/i;
+/** A study title that is an ultrasound and nothing else (a colonoscopy "+ UZ břicha" is read line by line). */
+const USG_STUDY_RE = /ultrasonograf|sonograf|ultrazvuk|\bUSG\b|\bUZ\b|УЗИ|УЗД/i;
+const OTHER_STUDY_RE = /kolosk|gastrosk|endosk|\bCT\b|\bMR\b|\bMRI\b|\bRTG\b|rentgen|scintigraf|denzitometr|\bDXA\b/i;
+const USG_ORGANS: [UsgOrgan, RegExp][] = [
+  ["liver", /\bjátr|\bjatr|jaterní|\bhepat|vena portae|\bv\. portae|печен/i],
+  ["gallbladder", /žlučník|žlučov|choledoch|cholecyst|желчн/i],
+  ["spleen", /slezin|селез/i],
+  ["pancreas", /pankrea|поджелуд/i],
+  ["aorta", /\baort|аорт/i],
+  ["kidneys", /ledvin|\bren(?:ál|o)|nefro|почк/i],
+  ["bladder", /měchýř|(?<!\p{L})M\.\s?m\.|мочев\p{L}* пузыр/iu],
+  ["prostate", /prostat|простат/i],
+  ["scrotum", /skrot|varl|hydrok[ée]l|varikok[ée]l|яичк|мошон/i],
+  ["pelvis", /děloh|ovari|vaječník|adnex|матк|яичник/i],
+  ["thyroid", /štítn|щитовид/i],
+  ["breast", /\bprs[ůuy]|\bprsou|молочн/i],
+  ["vessels", /karotid|\bžil\w*\s+(?:obou\s+)?(?:DK|HK|dolních|horních)|сосуд|сонн/i],
+  ["nodes", /(?<!\p{L})LU(?!\p{L})|uzlin|lymfadeno|лимф/u],
+  ["abdomen", /dutin\w* břišn|meteoris|volná tekutina|břich|брюшн/i],
+];
+/** Words of an organ description; a line after an ultrasound heading with none of these ends the description ("Moč chemicky…"). */
+const USG_CONT_RE = /echogen|kontur|ložisk|dilatac|lithi|doppler|\bRI\s*=|perfuz|tekutin|parenchym|cyst|konkrement|stěn|\d\s*(?:mm|cm|ml|g|gr)\b/i;
+
+const usgOrgans = (q: string): UsgOrgan[] => USG_ORGANS.filter(([, re]) => re.test(q)).map(([o]) => o);
+
+/**
+ * Ultrasound descriptions of the organs other than the heart, one entry per document, newest first.
+ * A whole ultrasound report counts line by line; in a doctor's report the description starts at a line that says
+ * it is an ultrasound ("USG břicha 7/22", "USG skrota:") and goes on while the lines describe organs — so a palpation
+ * finding ("Per rectum: … adenom prostaty") never counts as an ultrasound. Heart echo stays in the heart section;
+ * a line copied unchanged from an older document is left out, as there.
+ */
+export function ultrasoundStudies(items: DashItem[], ru: Record<string, string> = {}): UsgEntry[] {
+  const entries = new Map<number, UsgEntry>();
+  let prevDoc = -1, prevSection = "", inUsg = false, prevCardio: CardioKind | null = null;
+  for (const i of items) {
+    if (i.section !== "finding" && i.section !== "conclusion") continue;
+    if (i.doc !== prevDoc || i.section !== prevSection) { inUsg = false; prevCardio = null; }
+    prevDoc = i.doc; prevSection = i.section;
+    const q = i.quote;
+    const cardio = cardioKind(q, prevCardio);
+    prevCardio = cardio;
+    const wholeReport = i.docType === "imaging_report" && !!i.who && USG_STUDY_RE.test(i.who) && !OTHER_STUDY_RE.test(i.who);
+    const organs = usgOrgans(q);
+    let take: boolean;
+    if (cardio === "echo" && !organs.length) take = false;
+    else if (wholeReport) take = true;
+    else if (USG_START_RE.test(q)) take = true;
+    else take = inUsg && (organs.length > 0 || USG_CONT_RE.test(q));
+    inUsg = take;
+    if (!take) continue;
+    if (!wholeReport && !organs.length && !USG_CONT_RE.test(q)) continue;
+    const e = entries.get(i.doc) ?? { date: i.date, doc: i.doc, organs: [], lines: [] };
+    for (const o of organs) if (!e.organs.includes(o)) e.organs.push(o);
+    e.lines.push({ text: q, ru: ru[q] ?? null });
+    entries.set(i.doc, e);
+  }
+  const list = [...entries.values()];
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  const firstDoc = new Map<string, number>();
+  for (const e of [...list].sort((a, b) => a.date.localeCompare(b.date) || a.doc - b.doc)) {
+    e.lines = e.lines.filter((l) => {
+      const k = norm(l.text);
+      const f = firstDoc.get(k);
+      if (f === undefined) firstDoc.set(k, e.doc);
+      return f === undefined || f === e.doc;
+    });
+  }
+  const order = USG_ORGANS.map(([o]) => o);
+  for (const e of list) e.organs.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  return list.filter((e) => e.lines.length).sort((a, b) => b.date.localeCompare(a.date) || b.doc - a.doc);
 }

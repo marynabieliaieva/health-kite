@@ -17,6 +17,14 @@ describe("blood pressure, height, weight, BMI", () => {
     expect(rows[1]).toMatchObject({ bp: "108/71", pulse: 72, height: 173, weight: 55, bmi: 18.4, bmi_calc: true });
     expect(rows[2]).toMatchObject({ bp: "93/63", pulse: 78, height: 173, weight: 53 });
   });
+  it("does not take a past visit told in the anamnesis as a measurement on the document's date", () => {
+    const rows = vitalsFromItems([
+      item("2024-11-20", 48, "anamnesis", "Obj: bez ikteru, váha 88kg, TK 95/70, puls 94, cor akce lehce nepravidelná"),
+      item("2024-11-20", 48, "finding", "Obj: váha 87 kg, bez ikteru, TK 110/80"),
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ bp: "110/80", pulse: null, weight: 87 });
+  });
   it("ignores lines that only look like it", () => {
     expect(vitalsFromItems([
       item("2023-01-26", 1, "finding", "Prostata - zvětšená s mikrokalcifikacemi, hmotnosti cca 55 gr"),

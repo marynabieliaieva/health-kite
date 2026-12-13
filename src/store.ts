@@ -35,6 +35,24 @@ CREATE TABLE IF NOT EXISTS patient_height (
   PRIMARY KEY (patient_id, from_date)
 );
 
+-- A drug taken every day from from_date, set by hand when the documents disagree: a list still copied with
+-- "obden" (every other day) after that date is not shown in «Препараты и показатели» (the documents stay as they are).
+CREATE TABLE IF NOT EXISTS med_daily_from (
+  patient_id  INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  drug_id     TEXT NOT NULL,              -- catalog id from medications.ts (statin, ...)
+  from_date   TEXT NOT NULL,              -- ISO yyyy-mm-dd
+  PRIMARY KEY (patient_id, drug_id)
+);
+
+-- A line of the «Анамнез» / «Диагнозы» blocks hidden by hand (e.g. a diagnosis later disproved by another doctor).
+-- Matched by the exact quote; the document itself and its timeline entry stay as they are.
+CREATE TABLE IF NOT EXISTS history_hidden (
+  patient_id  INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  section     TEXT NOT NULL CHECK (section IN ('anamnesis','diagnosis')),
+  quote       TEXT NOT NULL,
+  PRIMARY KEY (patient_id, section, quote)
+);
+
 CREATE TABLE IF NOT EXISTS documents (
   id               INTEGER PRIMARY KEY,
   patient_id       INTEGER NOT NULL REFERENCES patients(id),
@@ -306,6 +324,30 @@ export class Store {
   setHeight(patientId: number, from: string, cm: number | null): void {
     if (cm === null) this.db.prepare("DELETE FROM patient_height WHERE patient_id = ? AND from_date = ?").run(patientId, from);
     else this.db.prepare("INSERT OR REPLACE INTO patient_height(patient_id, from_date, height_cm) VALUES (?, ?, ?)").run(patientId, from, cm);
+  }
+
+  /** Drugs set by hand as taken every day from a date: drug id → ISO date. */
+  dailyFrom(patientId: number): Record<string, string> {
+    const rows = this.db.prepare("SELECT drug_id, from_date FROM med_daily_from WHERE patient_id = ?").all(patientId) as { drug_id: string; from_date: string }[];
+    return Object.fromEntries(rows.map((r) => [r.drug_id, r.from_date]));
+  }
+
+  /** Set (or with from null remove) the date from which a drug is taken every day. */
+  setDailyFrom(patientId: number, drugId: string, from: string | null): void {
+    if (from === null) this.db.prepare("DELETE FROM med_daily_from WHERE patient_id = ? AND drug_id = ?").run(patientId, drugId);
+    else this.db.prepare("INSERT OR REPLACE INTO med_daily_from(patient_id, drug_id, from_date) VALUES (?, ?, ?)").run(patientId, drugId, from);
+  }
+
+  /** Lines hidden by hand from the «Анамнез» / «Диагнозы» blocks. */
+  hiddenHistory(patientId: number): { section: string; quote: string }[] {
+    return this.db.prepare("SELECT section, quote FROM history_hidden WHERE patient_id = ? ORDER BY section, quote")
+      .all(patientId) as unknown as { section: string; quote: string }[];
+  }
+
+  /** Hide (or show again) one line of the «Анамнез» (section anamnesis) or «Диагнозы» (diagnosis) block. */
+  setHistoryHidden(patientId: number, section: "anamnesis" | "diagnosis", quote: string, hidden: boolean): void {
+    if (!hidden) this.db.prepare("DELETE FROM history_hidden WHERE patient_id = ? AND section = ? AND quote = ?").run(patientId, section, quote);
+    else this.db.prepare("INSERT OR IGNORE INTO history_hidden(patient_id, section, quote) VALUES (?, ?, ?)").run(patientId, section, quote);
   }
 
   clearHeights(patientId: number): void {

@@ -33,7 +33,15 @@ describe("Czech lab forms", () => {
       ["Index albumin/kreatinin (ACR)", "acr"], ["Index M-TP / kreatinin (PCR)", "pcr"], ["Albumin (MAU)", "u_alb"],
       ["Saturace Fe", "tsat"], ["Saturace transf.-výp", "tsat"], ["Celková vaz.kap.železa", "tibc"], ["C-reaktivní protein", "crp"],
       ["q. Aterogenní index plazmy-AIP", "aip"], ["S_NT-proBNP", "ntprobnp"], ["LD", "ld"], ["Kreatinin", "creat"], ["Hemoglobin [HGB]", "hgb"],
+      // patient 4401: "krea" inside other names, electrolytes, albumin and the short codes of a cardiology report
+      ["Pankreatická amyláza", "amylase_p"], ["Clearance krea.korigovaná", "creat_clear"], ["Kreatinin-odpad", "creat_u24"],
+      ["Na - natrium", "na"], ["S_K", "k"], ["S-CL", "cl"], ["Vápník", "ca"], ["Vápník ionizovaný", "ca_ion"], ["Fosfor anorganický", "phos"],
+      ["Hořčík", "mg"], ["Albumin", "albumin"], ["Albumino-globulin. koef.", "ag_ratio"], ["S-NA", "na"], ["S-PAMS", "amylase_p"],
+      ["S-FER", "ferritin"], ["S-VITD", "vitd"], ["S-BIL", "bili_total"], ["S-DBIL", "bili_direct"], ["S-CB", "protein_total"],
+      ["P-PGLU", "glucose"], ["B-MONO-ABS", "mono_pct"], ["S_Kreatinin", "creat"], ["S-CA 19-9", "ca199"],
     ];
+    // a lab code counts only as a whole token; a phosphatidylserine antibody is not phosphorus
+    expect(findAnalyte("Anti PS/PT IgG (fosfatidylserin/protrombin)")?.id).not.toBe("phos");
     for (const [name, id] of cases) expect(findAnalyte(name)?.id, name).toBe(id);
     // urine sediment count is not the blood count
     expect(findAnalyte("Erytrocyty", "počet/µl")).toBeNull();

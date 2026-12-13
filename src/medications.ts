@@ -29,7 +29,7 @@ export const DRUGS: DrugInfo[] = [
   { id: "thiamazole", name: "Тиамазол", group: "antithyroid", aliases: ["тиамазол", "тіамазол", "thiamazol", "тирозол", "мерказолил", "метимазол"], targets: ["tsh", "ft4"] },
   { id: "metformin", name: "Метформин", group: "glucose", aliases: ["метформин", "метформін", "metformin", "сиофор", "сіофор", "глюкофаж", "glucophage"], targets: ["glucose", "hba1c"] },
   { id: "sitagliptin", name: "Ситаглиптин", group: "glucose", aliases: ["ситаглиптин", "ситагліптин", "sitagliptin", "maysiglu", "мейсиглу", "januvia", "янувия", "янувія"], targets: ["glucose", "hba1c"] },
-  { id: "statin", name: "Статин", group: "statin", aliases: ["аторвастатин", "розувастатин", "симвастатин", "питавастатин", "atorvastatin", "rosuvastatin", "аторис", "крестор", "роксера", "липримар", "торвакард", "rosucard", "розукард", "sorvasta", "сорваста", "atoris", "crestor", "roxera"], targets: ["chol", "ldl", "tg", "non_hdl"] },
+  { id: "statin", name: "Статин", group: "statin", aliases: ["аторвастатин", "розувастатин", "симвастатин", "питавастатин", "atorvastatin", "rosuvastatin", "аторис", "крестор", "роксера", "липримар", "торвакард", "rosucard", "розукард", "sorvasta", "сорваста", "atoris", "crestor", "roxera", "sortis", "сортис", "torvacard", "simvastatin", "pitavastatin", "pravastatin", "fluvastatin"], targets: ["chol", "ldl", "hdl", "tg", "non_hdl"] },
   { id: "iron", name: "Препарат железа", group: "iron", aliases: ["сорбифер", "сорбіфер", "тардиферон", "мальтофер", "феррум", "ferrum", "феро", "ферро", "железа", "заліза", "fe "], targets: ["ferritin", "hgb", "iron"] },
   { id: "vitd", name: "Витамин D", group: "vitd", aliases: ["холекальциферол", "колекальциферол", "cholecalciferol", "вітамін d", "витамин d", "vitamin d", "аквадетрим", "вигантол", "vigantol", "д3", "d3"], targets: ["vitd"] },
   { id: "b12", name: "Витамин B12", group: "b12", aliases: ["цианокобаламин", "ціанокобаламін", "cyanocobalamin", "b12", "в12", "кобаламин"], targets: ["b12"] },
@@ -176,4 +176,78 @@ export function beforeAfter(courses: MedCourse[], series: SeriesLike[]): BeforeA
     }
   }
   return out;
+}
+
+// ---------- history of a drug: first prescription, stops, restarts (no repeats) ----------
+
+/** A doctor's words that a drug is stopped: "Verospiron 25 mg vysadit", "vysadí Lozap", "Prestarium nyní nebere", «отменить». */
+export const STOP_RE = /vysad|vysaz|zrušit|zrušen|ukonč|nebere|neužívá|отмен|прекрат|не принима/i;
+/** A pause around a procedure is not a stop: "5 dnů před a 2 dny po vysadit Xarelto", "v případě operace". */
+export const PAUSE_RE = /\bpřed\b|\bdn[ůyí]\b|dočasn|v případě|перед операц|на время|на \d+ дн/i;
+
+export interface HistoryEvent { date: string; doc: number; who: string | null; quote: string }
+
+export interface DrugHistory {
+  course: string;
+  /** The first prescription in the documents. */
+  first: HistoryEvent;
+  /** Stop, then prescribed again, in date order. */
+  changes: ({ kind: "stop" | "restart" } & HistoryEvent)[];
+  /** Still on it after the last change: the drug is not in a LATER full medication list (≥ 3 drugs) — where it is missing first. */
+  gone: { date: string; doc: number; last: string } | null;
+  /** Taken as far as the documents show: not stopped and present in the latest list it could be in. */
+  ongoing: boolean;
+}
+
+const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+/**
+ * One line per change instead of every repeat of the same prescription: the first one, each stop the doctors wrote
+ * (in the medication list or in the recommendations), each new prescription after a stop, and the first later
+ * medication list without the drug.
+ */
+export function drugHistories(courses: MedCourse[], items: MedItem[]): DrugHistory[] {
+  // documents with a medication list: which courses each one names
+  const lists = new Map<number, { date: string; ids: Set<string> }>();
+  for (const c of courses) for (const e of c.events) {
+    const l = lists.get(e.doc) ?? lists.set(e.doc, { date: e.date, ids: new Set() }).get(e.doc)!;
+    l.ids.add(c.id);
+  }
+  const fullLists = [...lists.entries()].filter(([, l]) => l.ids.size >= 3).sort((a, b) => a[1].date.localeCompare(b[1].date) || a[0] - b[0]);
+  return courses.map((c) => {
+    const key = fold(c.events[0].quote.split(/[\s/(,]+/)[0] ?? "");
+    const names = new Set([fold(c.name.split(/[\s/(,]+/)[0]), key].filter((k) => k.length >= 4));
+    const named = (q: string) => { const f = fold(q); return [...names].some((n) => new RegExp(`(^|[^a-z])${n}`).test(f)); };
+    type Ev = HistoryEvent & { stop: boolean; order: number };
+    const evs: Ev[] = c.events.map((e) => ({ date: e.date, doc: e.doc, who: e.who, quote: e.quote, stop: STOP_RE.test(e.quote) && !PAUSE_RE.test(e.quote), order: 0 }));
+    // stops written outside the medication list: «vysadí Lozap», «Prestarium 5 mg nyní nebere»
+    for (const i of items) {
+      if (i.section === "medication" || !STOP_RE.test(i.quote) || PAUSE_RE.test(i.quote) || !named(i.quote)) continue;
+      // a list of drugs ("FA: Furon, Xarelto, …") is not a stop
+      if (/^\s*(?:FA|Farmaka|Medikace)\s*:/i.test(i.quote)) continue;
+      evs.push({ date: i.date, doc: i.doc, who: i.who, quote: i.quote, stop: true, order: 0 });
+    }
+    // on one date the list comes before the stop: "Verospiron 25 mg 1-0-0" then "Verospiron 25 mg vysadit"
+    evs.sort((a, b) => a.date.localeCompare(b.date) || Number(a.stop) - Number(b.stop) || a.doc - b.doc);
+    let on = false, first: HistoryEvent | null = null, lastTaken = "";
+    const changes: DrugHistory["changes"] = [];
+    let stoppedOn = "";
+    for (const e of evs) {
+      const ev = { date: e.date, doc: e.doc, who: e.who, quote: e.quote };
+      if (e.stop) {
+        if (on || !first) { changes.push({ kind: "stop", ...ev }); on = false; stoppedOn = e.date; if (!first) first = ev; }
+      } else if (!on) {
+        // the same list that has the stop does not restart it
+        if (e.date === stoppedOn) continue;
+        if (!first) first = ev; else changes.push({ kind: "restart", ...ev });
+        on = true; lastTaken = e.date;
+      } else lastTaken = e.date;
+    }
+    let gone: DrugHistory["gone"] = null;
+    if (on) {
+      const missing = fullLists.find(([, l]) => l.date > lastTaken && !l.ids.has(c.id));
+      if (missing) gone = { date: missing[1].date, doc: missing[0], last: lastTaken };
+    }
+    return { course: c.id, first: first!, changes, gone, ongoing: on && !gone };
+  });
 }

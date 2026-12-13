@@ -6,6 +6,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { ANALYTES, findAnalyte } from "./analytes.js";
+import { DRUGS } from "./medications.js";
 import { renderDashboard, type DashboardData } from "./dashboard.js";
 import { buildReviewInput, createClaudeReviewer, verifyReview, type VerifiedReview } from "./review.js";
 import { createClaudeResearchModels, findResearch, PubMed, type ResearchResult } from "./research.js";
@@ -16,6 +17,8 @@ const USAGE = `Команды (npm run db -- ...):
   import-auto <out/документ.json ...> [...]                            предпросмотр: добавить только прошедшее все автопроверки, без проверки человеком
   patients                                                            список пациентов
   profile    [--sex female|male] [--insurance 1234]                   пол и 4 последние цифры страховки (в сводке вместо имени)
+  hide       [anamnesis|diagnosis <текст>] [--remove]                    скрыть из блока «Анамнез»/«Диагнозы» строки с этим текстом (документ не меняется)
+  daily      [<препарат>] [--from ДД.ММ.ГГГГ] [--remove]                   препарат каждый день с даты (записи «obden» позже не показываются у графиков)
   height     [<см>] [--from 2025|ГГГГ-ММ-ДД] [--remove] [--clear]    рост по периодам (вместо напечатанного; по нему ИМТ)
   docs       [--patient ID]                                           документы пациента
   overview   [--patient ID]                                           все показатели, диагнозы, препараты
@@ -181,6 +184,43 @@ async function main(): Promise<void> {
         if (!hs.length) console.log(`Пациент ${pid}: рост не задан — берётся из осмотров`);
         else for (const [n, h] of hs.entries())
           console.log(`  ${h.cm} см  ${n > 0 ? `с ${h.from}` : hs[1] ? `до ${hs[1].from}` : "всё время"}`);
+        break;
+      }
+      case "hide": {
+        // npm run db -- hide anamnesis "Ci hepatis"   |   hide anamnesis "Ci hepatis" --remove   |   hide (list)
+        const pid = patientId(store);
+        if (rest[0] !== undefined) {
+          const section = rest[0];
+          if (section !== "anamnesis" && section !== "diagnosis") throw new ImportError("Раздел: anamnesis или diagnosis");
+          const text = rest.slice(1).join(" ").trim();
+          if (!text) throw new ImportError("Укажите текст строки, например: hide anamnesis \"Ci hepatis\"");
+          const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+          const quotes = [...new Set(store.items(pid, [section]).map((i) => i.quote).filter((q) => fold(q).includes(fold(text))))];
+          if (!quotes.length) throw new ImportError(`В разделе ${section} нет строк с текстом «${text}»`);
+          for (const q of quotes) store.setHistoryHidden(pid, section, q, flags.remove === undefined);
+          console.log(`${flags.remove === undefined ? "Скрыто" : "Снова показано"}: ${quotes.map((q) => `«${q}»`).join(", ")}`);
+        }
+        const all = store.hiddenHistory(pid);
+        console.log(all.length ? `Скрыто из блоков «Анамнез»/«Диагнозы»:\n${all.map((h) => `  ${h.section}: «${h.quote}»`).join("\n")}` : "Скрытых строк нет");
+        break;
+      }
+      case "daily": {
+        // npm run db -- daily statin --from 06.05.2024   |   daily statin --remove   |   daily (list)
+        const pid = patientId(store);
+        if (rest[0] !== undefined) {
+          const drug = DRUGS.find((d) => d.id === rest[0]);
+          if (!drug) throw new ImportError(`Нет такого препарата в каталоге: ${rest[0]} (есть: ${DRUGS.map((d) => d.id).join(", ")})`);
+          if (flags.remove !== undefined) store.setDailyFrom(pid, drug.id, null);
+          else {
+            const raw = flags.from as string | undefined;
+            const from = raw && (/^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : parseDocDate(raw));
+            if (!from) throw new ImportError("--from: ГГГГ-ММ-ДД или ДД.ММ.ГГГГ");
+            store.setDailyFrom(pid, drug.id, from);
+          }
+        }
+        const all = Object.entries(store.dailyFrom(pid));
+        if (!all.length) console.log(`Пациент ${pid}: ручных схем «каждый день» нет`);
+        else for (const [d, f] of all) console.log(`  ${d}: каждый день с ${f} — записи «obden» после этой даты не показываются у графиков`);
         break;
       }
       case "dashboard": {

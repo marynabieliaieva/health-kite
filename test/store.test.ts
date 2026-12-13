@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ImportError, openStore, parseDocDate } from "../src/store.js";
+import { buildDashboardData } from "../src/dashboard.js";
 
 const lab = (o: Record<string, unknown> = {}) => ({
   file: "analiz.jpg",
@@ -137,4 +138,36 @@ describe("db command line", () => {
     expect(ov).toContain("Бісопролол");
     expect(run("series", "Глюкоза")).toMatch(/! 2026-11-12\s+6,4/);
   }, 60_000);
+});
+
+describe("drug taken every day from a date (set by hand)", () => {
+  it("is stored per drug, reaches the dashboard data and can be removed", async () => {
+    const { buildDashboardData } = await import("../src/dashboard.js");
+    const s = openStore(":memory:");
+    const r = s.importConfirmed(lab());
+    s.setDailyFrom(r.patientId, "statin", "2024-05-06");
+    expect(s.dailyFrom(r.patientId)).toEqual({ statin: "2024-05-06" });
+    expect(buildDashboardData(s, r.patientId).daily_from).toEqual({ statin: "2024-05-06" });
+    s.setDailyFrom(r.patientId, "statin", null);
+    expect(s.dailyFrom(r.patientId)).toEqual({});
+  });
+});
+
+describe("lines hidden by hand from the anamnesis and diagnoses blocks", () => {
+  it("leaves them out of those blocks only, and can show them again", () => {
+    const s = openStore(":memory:");
+    s.importConfirmed(concl({ items: [
+      { section: "anamnesis", quote: "Ci hepatis.", icd10: null, drug: null, dose: null, page: 1 },
+      { section: "anamnesis", quote: "Operace 0", icd10: null, drug: null, dose: null, page: 1 },
+      { section: "diagnosis", quote: "Ci hepatis.", icd10: null, drug: null, dose: null, page: 1 },
+    ] }));
+    s.setHistoryHidden(1, "anamnesis", "Ci hepatis.", true);
+    const d = buildDashboardData(s, 1);
+    const lines = (e: typeof d.history.anamnesis) => e.flatMap((x) => x.lines.map((l) => l.text));
+    expect(lines(d.history.anamnesis)).toEqual(["Operace 0"]);
+    expect(lines(d.history.diagnoses)).toEqual(["Ci hepatis."]); // only the section asked for
+    expect(d.items.map((i) => i.quote)).toContain("Ci hepatis."); // the timeline keeps it
+    s.setHistoryHidden(1, "anamnesis", "Ci hepatis.", false);
+    expect(lines(buildDashboardData(s, 1).history.anamnesis)).toContain("Ci hepatis.");
+  });
 });
