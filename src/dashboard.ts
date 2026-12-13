@@ -335,7 +335,22 @@ table { border-collapse: collapse; width: 100%; margin-top: 4px; } th, td { text
 .medlabel { fill: var(--text-secondary); font-size: 11px; }
 .meds .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
 .meds select { font: inherit; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
-.meds .pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 12px; }
+.meds .pairs { display: grid; grid-template-columns: 1fr; gap: 14px; }
+/* A drug chart is its own collapsible block: full width, large text, a tap on the plot shows the value. */
+details.cat.pair { margin-bottom: 0; font-size: 14px; }
+details.cat.pair > summary { align-items: flex-start; min-height: 52px; }
+details.cat.pair .ptitle { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 17px; }
+details.cat.pair .ptitle .meta { font-size: 14px; }
+details.cat.pair .pbody { padding: 4px 16px 14px; border-top: 1px solid var(--grid); }
+.chart svg { touch-action: pan-y; }
+.chart svg.big .axis text, .chart svg.big .tick { font-size: 14px; }
+.chart svg.big .endlabel { font-size: 16px; }
+.chart svg.big .bandlabel { font-size: 13px; }
+.chart svg.big .medlabel { font-size: 14px; fill: var(--text-primary); }
+.chart svg:not(.big) .axis text, .chart svg:not(.big) .tick { font-size: 12px; }
+.chart svg:not(.big) .endlabel { font-size: 13px; }
+.chart svg:not(.big) .medlabel { font-size: 12px; }
+.tip { font-size: 14px; }
 .ba { font-size: 13px; margin-top: 6px; } .ba b { font-weight: 600; }
 .caution { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
 .course { padding: 8px 0; border-top: 1px solid var(--grid); } .course:first-child { border-top: 0; }
@@ -726,27 +741,29 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   function outMark(o) { return o === "high" ? " ▲" : o === "low" ? " ▼" : ""; }
 
   function pairCard(course, s, xMin, xMax) {
-    var c = el("div", { class: "card" });
-    c.appendChild(el("h3", null, course.name + " → " + s.name + (s.unit ? ", " + s.unit : "")));
-    c.appendChild(el("div", { class: "muted", style: "font-size:13px" }, L("Приём ") + coursePeriod(course) + (course.replaced_by ? L(" · дальше ") + course.replaced_by.name : "")));
+    var c = el("details", { class: "cat pair", open: "" });
+    var sm = el("summary");
+    var ttl = el("span", { class: "ptitle" });
+    ttl.appendChild(el("b", null, course.name + " → " + s.name + (s.unit ? ", " + s.unit : "")));
+    ttl.appendChild(el("span", { class: "meta" }, L("Приём ") + coursePeriod(course) + (course.replaced_by ? L(" · дальше ") + course.replaced_by.name : "")));
+    sm.appendChild(ttl);
+    c.appendChild(sm);
+    var body = el("div", { class: "pbody" });
+    c.appendChild(body);
     var num = s.points.filter(function (p) { return p.value !== null; });
     var box = el("div", { class: "chart" });
-    c.appendChild(box);
+    body.appendChild(box);
     var lo = Math.min(xMin, Date.parse(course.events[0].date + "T00:00:00Z")), hi = xMax;
     // The drug and the others of its group on the same chart: where one ends, the next begins.
     var lanes = course.group
       ? DATA.courses.filter(function (o) { return o.group === course.group && (o === course || (s.analyte_id && o.targets.indexOf(s.analyte_id) >= 0)); })
       : [course];
-    requestAnimationFrame(function () { drawChart(box, s, num, lo, hi, lanes); });
+    requestAnimationFrame(function () { drawChart(box, s, num, lo, hi, lanes, true); });
     var l = linkFor(course.id, s.key);
     var ba = el("div", { class: "ba" });
-    if (l && l.before) {
-      ba.appendChild(el("b", null, L("До назначения: ")));
-      ba.appendChild(document.createTextNode(l.before.text + " " + (s.unit || "") + outMark(l.before.out) + " (" + fmtDate(l.before.date) + ")"));
-    } else {
-      ba.appendChild(el("b", null, L("До назначения: ")));
-      ba.appendChild(document.createTextNode(L("анализов нет")));
-    }
+    ba.appendChild(el("b", null, L("До назначения: ")));
+    if (l && l.before) ba.appendChild(document.createTextNode(l.before.text + " " + (s.unit || "") + outMark(l.before.out) + " (" + fmtDate(l.before.date) + ")"));
+    else ba.appendChild(document.createTextNode(L("анализов нет")));
     var seq = function (list) { return list.map(function (p) { return p.text + outMark(p.out) + " (" + fmtDate(p.date) + ")"; }).join(" → "); };
     ba.appendChild(el("br"));
     ba.appendChild(el("b", null, L("Во время приёма: ")));
@@ -756,8 +773,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       ba.appendChild(el("b", null, L("После замены") + (course.replaced_by ? L(" на ") + course.replaced_by.name : "") + ": "));
       ba.appendChild(document.createTextNode(l && l.after_end.length ? seq(l.after_end) : L("анализов ещё нет")));
     }
-    c.appendChild(ba);
-    if (l && !l.expected) c.appendChild(el("div", { class: "caution" }, L("Этот показатель обычно не связывают с этим препаратом — пара выбрана вручную.")));
+    body.appendChild(ba);
     return c;
   }
 
@@ -788,50 +804,6 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       root.appendChild(el("h3", { style: "margin:4px 0 8px" }, L("Препарат и его анализы")));
       root.appendChild(auto);
     }
-
-    // free choice of any drug × any analyte
-    root.appendChild(el("h3", { style: "margin:18px 0 8px" }, L("Другая пара")));
-    var controls = el("div", { class: "controls" });
-    var selC = el("select", { "aria-label": L("Препарат") });
-    DATA.courses.forEach(function (c) { selC.appendChild(el("option", { value: c.id }, c.name)); });
-    var selS = el("select", { "aria-label": L("Показатель") });
-    function fillSeries() {
-      selS.replaceChildren();
-      selS.appendChild(el("option", { value: "" }, L("— выберите показатель —")));
-      var c = DATA.courses.filter(function (x) { return x.id === selC.value; })[0];
-      var expected = DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; });
-      var others = DATA.series.filter(function (s) { return expected.indexOf(s) < 0; });
-      if (expected.length) {
-        var g1 = el("optgroup", { label: L("обычно связан с препаратом") });
-        expected.forEach(function (s) { g1.appendChild(el("option", { value: s.key }, s.name + (s.unit ? ", " + s.unit : ""))); });
-        selS.appendChild(g1);
-      }
-      var g2 = el("optgroup", { label: L("другие показатели") });
-      others.forEach(function (s) { g2.appendChild(el("option", { value: s.key }, s.name + (s.unit ? ", " + s.unit : ""))); });
-      selS.appendChild(g2);
-    }
-    controls.appendChild(el("span", { class: "muted" }, L("Сравнить")));
-    controls.appendChild(selC);
-    controls.appendChild(el("span", { class: "muted" }, L("с показателем")));
-    controls.appendChild(selS);
-    root.appendChild(controls);
-    var chosen = el("div", { class: "pairs" });
-    root.appendChild(chosen);
-    function showChosen() {
-      chosen.replaceChildren();
-      var c = DATA.courses.filter(function (x) { return x.id === selC.value; })[0];
-      var s = seriesByKey(selS.value);
-      if (c && s && selS.value) chosen.appendChild(pairCard(c, s, xMin, xMax));
-    }
-    selC.addEventListener("change", function () { fillSeries(); showChosen(); });
-    selS.addEventListener("change", showChosen);
-    // Open on a drug that has a related analyte in the data (e.g. levothyroxine → TSH), if there is one.
-    var related = DATA.courses.filter(function (c) {
-      return DATA.series.some(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; });
-    })[0];
-    if (related) selC.value = related.id;
-    fillSeries();
-    showChosen();
 
     // every drug with its prescriptions as written
     // its own section «История приема препаратов», collapsed by default
@@ -1147,7 +1119,8 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   // "Левотироксин: 25 мкг с 20.12.2025 → 50 мкг с 20.06.2026" — every prescription with its own date
   function shortDose(d) { var m = d && /\\d+(?:[.,]\\d+)?\\s*[^\\s\\d]+/.exec(d); return m ? m[0] : (d || ""); }
   function laneText(c) {
-    return c.name + ": " + c.events.map(function (e) {
+    // a repeated prescription with the same dose is not repeated in the text (its tick stays on the chart)
+    return c.name + ": " + c.events.filter(function (e, i, a) { return i === 0 || shortDose(e.dose) !== shortDose(a[i - 1].dose); }).map(function (e) {
       var d = shortDose(e.dose);
       return (d ? d + " " : "") + L("с ") + fmtDate(e.date);
     }).join(" → ") + (c.end ? L(" · по ") + fmtDate(c.end) + (c.replaced_by ? " " + L("(заменён на ") + c.replaced_by.name + ")" : "") : "");
@@ -1157,11 +1130,12 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     return L("с ") + fmtDate(c.events[0].date) + (c.end ? L(" по ") + fmtDate(c.end) : L(" — продолжается по последней выписке"));
   }
 
-  function drawChart(box, s, pts, xMin, xMax, lanes) {
+  function drawChart(box, s, pts, xMin, xMax, lanes, big) {
     lanes = lanes || [];
-    var LANE = 20;
-    var W = Math.max(box.clientWidth, 220), H = 170 + lanes.length * LANE;
-    var m = { l: 44, r: 64, t: 16 + lanes.length * LANE, b: 26 };
+    // big: charts of drugs — taller, larger text and points, readable on a tablet
+    var LANE = big ? 30 : 22;
+    var W = Math.max(box.clientWidth, 220), H = (big ? 320 : 210) + lanes.length * LANE;
+    var m = { l: big ? 56 : 48, r: big ? 78 : 66, t: 16 + lanes.length * LANE, b: big ? 36 : 28 };
     var last = pts[pts.length - 1];
     var lo = last.lo, hi = last.hi;
     var vals = pts.map(function (p) { return p.value; });
@@ -1179,7 +1153,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     var X = function (d) { return m.l + (t(d) - xMin) / (xMax - xMin || 1) * (W - m.l - m.r); };
     var Y = function (v) { return m.t + (1 - (v - yMin) / (yMax - yMin || 1)) * (H - m.t - m.b); };
 
-    var root = svg("svg", { viewBox: "0 0 " + W + " " + H, height: H, tabindex: "0", role: "img",
+    var root = svg("svg", { viewBox: "0 0 " + W + " " + H, height: H, tabindex: "0", role: "img", class: big ? "big" : "",
       "aria-label": s.name + ": " + pts.length + L(" измерений, последнее ") + last.text + " " + (s.unit || "") + " (" + fmtDate(last.date) + ")" });
 
     // reference band (latest printed range), recessive
@@ -1214,19 +1188,20 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     }
     xt.forEach(function (x) {
       var px = m.l + (x[0] - xMin) / (xMax - xMin || 1) * (W - m.l - m.r);
-      g.appendChild(svg("text", { x: px, y: H - m.b + 15, "text-anchor": "middle" }, x[1]));
+      g.appendChild(svg("text", { x: px, y: H - m.b + (big ? 22 : 17), "text-anchor": "middle" }, x[1]));
     });
     root.appendChild(g);
 
     // medication lanes above the plot: a bar from the first prescription onward, a tick at every
     // prescription (dose changes), a hairline through the plot at each, and a visible text label
     lanes.forEach(function (c, li) {
-      var yLane = 6 + li * LANE;
+      var yLane = 6 + li * LANE + (big ? 6 : 0);
       var left = m.l, right = W - m.r;
       var xs = c.events.map(function (e) { return Math.min(Math.max(X(e.date), left), right); });
       var xEnd = c.end ? Math.min(Math.max(X(c.end), left), right) : right;
       var lane = svg("g", {});
-      lane.appendChild(svg("rect", { x: xs[0], y: yLane + 9, width: Math.max(2, xEnd - xs[0]), height: 6, rx: 3, fill: "var(--med)", opacity: 0.35 }));
+      if (big) lane.appendChild(svg("rect", { x: xs[0], y: m.t, width: Math.max(2, xEnd - xs[0]), height: H - m.b - m.t, fill: "var(--med)", opacity: 0.10 }));
+      lane.appendChild(svg("rect", { x: xs[0], y: yLane + 9, width: Math.max(2, xEnd - xs[0]), height: big ? 9 : 6, rx: 4, fill: "var(--med)", opacity: big ? 0.55 : 0.35 }));
       if (c.end) {
         var cap = svg("rect", { x: xEnd - 1.5, y: yLane + 4, width: 3, height: 16, rx: 1, fill: "var(--text-secondary)" });
         cap.appendChild(svg("title", {}, fmtDate(c.end) + ": " + c.name + L(" — конец приёма") + (c.replaced_by ? L(", дальше ") + c.replaced_by.name : "")));
@@ -1234,10 +1209,10 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
         lane.appendChild(svg("line", { x1: xEnd, x2: xEnd, y1: m.t, y2: H - m.b, stroke: "var(--text-secondary)", "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.6 }));
       }
       c.events.forEach(function (e, i) {
-        var tk = svg("rect", { x: xs[i] - 1.5, y: yLane + 6, width: 3, height: 12, rx: 1.5, fill: "var(--med)" });
+        var tk = svg("rect", { x: xs[i] - (big ? 2.5 : 1.5), y: yLane + 6, width: big ? 5 : 3, height: big ? 15 : 12, rx: 1.5, fill: "var(--med)" });
         tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + e.dose : "") + " — «" + e.quote + "», " + docRef(e.doc, true)));
         lane.appendChild(tk);
-        lane.appendChild(svg("line", { x1: xs[i], x2: xs[i], y1: m.t, y2: H - m.b, stroke: "var(--med)", "stroke-width": 1, opacity: 0.5 }));
+        lane.appendChild(svg("line", { x1: xs[i], x2: xs[i], y1: m.t, y2: H - m.b, stroke: "var(--med)", "stroke-width": big ? 1.5 : 1, opacity: 0.6 }));
       });
       var label = svg("text", { x: xs[0], y: yLane + 4, class: "medlabel" }, laneText(c, false));
       lane.appendChild(label);
@@ -1246,21 +1221,22 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       requestAnimationFrame(function () {
         var w = label.getComputedTextLength ? label.getComputedTextLength() : 0;
         if (xs[0] + w > W - 4) label.setAttribute("x", Math.max(4, W - 4 - w));
+        if (w > W - 8) { label.setAttribute("x", 4); label.setAttribute("textLength", W - 8); label.setAttribute("lengthAdjust", "spacingAndGlyphs"); }
       });
     });
 
     // the line (2px) and the points (r 4.5 + 2px surface ring); out-of-range points in the status color
     if (pts.length > 1) {
       root.appendChild(svg("path", { d: pts.map(function (p, i) { return (i ? "L" : "M") + X(p.date) + "," + Y(p.value); }).join(""),
-        fill: "none", stroke: "var(--series-1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+        fill: "none", stroke: "var(--series-1)", "stroke-width": big ? 3 : 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
     }
     pts.forEach(function (p) {
-      root.appendChild(svg("circle", { cx: X(p.date), cy: Y(p.value), r: 4.5, fill: p.out ? "var(--critical)" : "var(--series-1)",
+      root.appendChild(svg("circle", { cx: X(p.date), cy: Y(p.value), r: big ? 6.5 : 5, fill: p.out ? "var(--critical)" : "var(--series-1)",
         stroke: "var(--surface-1)", "stroke-width": 2 }));
-      if (p.out) root.appendChild(svg("text", { x: X(p.date), y: Y(p.value) + (p.out === "high" ? -9 : 17), "text-anchor": "middle", class: "tick" }, p.out === "high" ? "▲" : "▼"));
+      if (p.out) root.appendChild(svg("text", { x: X(p.date), y: Y(p.value) + (p.out === "high" ? (big ? -12 : -9) : (big ? 22 : 17)), "text-anchor": "middle", class: "tick" }, p.out === "high" ? "▲" : "▼"));
     });
     // end label: the latest value only
-    root.appendChild(svg("text", { x: X(last.date) + 9, y: Y(last.value) + 4, class: "endlabel" }, last.text));
+    root.appendChild(svg("text", { x: X(last.date) + (big ? 12 : 9), y: Y(last.value) + 5, class: "endlabel" }, last.text));
 
     // hover / keyboard: crosshair snaps to the nearest measurement
     var cross = svg("line", { y1: m.t, y2: H - m.b, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden" });
@@ -1299,6 +1275,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       return best;
     }
     hit.addEventListener("pointermove", function (e) { show(nearest(e)); });
+    hit.addEventListener("pointerdown", function (e) { show(nearest(e)); });
     hit.addEventListener("pointerleave", hide);
     root.addEventListener("focus", function () { show(pts.length - 1); });
     root.addEventListener("blur", hide);
