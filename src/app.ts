@@ -211,13 +211,15 @@ function payloadFromResult(r: any): unknown {
   };
 }
 
-export function dashboardHtml(store: Store, patientId: number): string {
+/** docLinks: database document id → the page with that document's original (its review report). */
+export function dashboardHtml(store: Store, patientId: number, docLinks?: Record<number, string>): string {
   store.reindex(); // apply catalog improvements to already confirmed values
   const { hash, data } = buildReviewInput(store, patientId);
   const r = store.latestReview<VerifiedReview>(patientId);
   data.review = r ? { ...r, stale: r.data_hash !== hash } : null;
   const rs = store.latestResearch<ResearchResult>(patientId);
   data.research = rs ? { ...rs, stale: rs.data_hash !== hash } : null;
+  if (docLinks) data.doc_links = docLinks;
   return renderDashboard(data);
 }
 
@@ -500,11 +502,14 @@ export function appHandler(opts: AppOptions): Handler {
             return send(res, 200, `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><style>${PAGE_STYLE}</style></head><body><main><h1>Сводка</h1><p class="muted">В базе пока нет подтверждённых документов. Проверьте документы из списка — и они появятся здесь.</p><a class="btn" href="${B}/documents">Проверить документы →</a></main></body></html>`);
           }
           const pid = Number(url.searchParams.get("patient") ?? patients[0].id);
-          const html = dashboardHtml(store, pid).replace(
+          const links: Record<number, string> = {};
+          for (const [outId, d] of Object.entries(state.done)) if (d.documentId) links[d.documentId] = `${B}/review/${encodeURIComponent(outId)}`;
+          const html = dashboardHtml(store, pid, links).replace(
             "<body>",
-            `<body><div style="background:#0b0b0b;padding:10px 24px;font:14px system-ui,sans-serif">${B ? '<a href="/" style="color:#338ced;text-decoration:none">← Все пациенты</a> · ' : ""}<a href="${B}/documents" style="color:#338ced;text-decoration:none">Проверка документов${
-              waiting ? ` <span style="background:#fbb315;color:#0b0b0b;border-radius:999px;padding:0 8px;font-weight:600">ждут: ${waiting}</span>` : " · всё проверено"
-            } →</a>${opts.locked ? ` · <a href="${B}/logout" style="color:#338ced;text-decoration:none">Выйти</a>` : ""}${
+            // data-t: the dashboard script switches these texts with the page language (Russian / Czech)
+            `<body><div style="background:#0b0b0b;padding:10px 24px;font:14px system-ui,sans-serif">${B ? '<a href="/" style="color:#338ced;text-decoration:none" data-t>← Все пациенты</a> · ' : ""}<a href="${B}/documents" style="color:#338ced;text-decoration:none"><span data-t>Проверка документов</span>${
+              waiting ? ` <span style="background:#fbb315;color:#0b0b0b;border-radius:999px;padding:0 8px;font-weight:600"><span data-t>ждут:</span> ${waiting}</span>` : ' <span data-t>· всё проверено</span>'
+            } →</a>${opts.locked ? ` · <a href="${B}/logout" style="color:#338ced;text-decoration:none" data-t>Выйти</a>` : ""}${
               patients.length > 1 ? patients.map((p) => ` · <a href="${B}/dashboard?patient=${p.id}" style="color:#338ced">пациент ${p.id}</a>`).join("") : ""
             }</div>`,
           );

@@ -21,6 +21,12 @@ describe("Czech version of the overview («Čeština»)", () => {
     expect(texts.filter((t) => !(t in dict))).toEqual([]);
   });
 
+  it("nothing in the page script hides the translators L() / T() behind a local name", () => {
+    const script = src.slice(src.indexOf("var LANG"));
+    expect(script.match(/\b(?:var|let|const|function)\s+(?:T|L|LF)\b(?!\s*\()/g) ?? []).toEqual([]);
+    expect((script.match(/function T\(/g) ?? []).length).toBe(1);
+  });
+
   it("translations are not Russian", () => {
     expect(Object.values(dict).filter((v) => /[а-яё]{3}/i.test(v))).toEqual([]);
   });

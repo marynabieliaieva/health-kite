@@ -223,7 +223,7 @@ export function doctorDiagnoses(items: DashItem[]): { date: string; text: string
     .map((i) => ({ date: i.date, text: i.quote, who: i.who, icd10: i.icd10 }));
 }
 
-export interface HistoryEntry { date: string; text: string; ru: string | null; icd10: string | null }
+export interface HistoryEntry { date: string; doc: number; text: string; ru: string | null; icd10: string | null }
 export interface HistoryGroup {
   /** Doctor as printed; null when the document does not name one. */
   doctor: string | null;
@@ -260,15 +260,22 @@ export function sameStatement(shown: Set<string>, next: Set<string>): boolean {
  * its latest appearance. With `firstOnly` it is kept at its FIRST appearance (the doctor and date who wrote it
  * first); a later one that is the same text, or only the same text continued ("… s.r." / "… NNH 10/22"), counts as a repeat.
  */
-export function historyGroups(rows: ItemRow[], section: string, ru: Record<string, string>, firstOnly = false): HistoryGroup[] {
+/** `loose`: a statement that only continues an earlier one, or shares most of its words, is a repeat even when it adds words. */
+export function historyGroups(rows: ItemRow[], section: string, ru: Record<string, string>, firstOnly = false, loose = false): HistoryGroup[] {
   const norm = (q: string) => q.toLowerCase().replace(/[\s.,;:]+/g, " ").trim();
   const groups = new Map<string, HistoryGroup>();
   // Every kept statement, across all doctors: a repeat is dropped wherever it comes from.
-  const kept: { n: string; words: Set<string> }[] = [];
+  const kept: { n: string; words: Set<string>; icd: string | null }[] = [];
   // Identical, or the same text continued — unless the continuation brings three or more new words (it says more).
   const extraWords = (shown: Set<string>, next: Set<string>) => [...next].filter((w) => !shown.has(w)).length;
   const same = (k: { n: string; words: Set<string> }, n: string, words: Set<string>) =>
-    k.n === n || (Math.min(k.n.length, n.length) >= 15 && (k.n.startsWith(n) || n.startsWith(k.n)) && extraWords(k.words, words) < 3);
+    k.n === n || (Math.min(k.n.length, n.length) >= 15 && (k.n.startsWith(n) || n.startsWith(k.n)) && (loose || extraWords(k.words, words) < 3));
+  const similar = (a: Set<string>, b: Set<string>) => {
+    if (a.size < 3 || b.size < 3) return false;
+    let common = 0;
+    for (const w of b) if (a.has(w)) common++;
+    return common / Math.min(a.size, b.size) >= 0.7;
+  };
   const sorted = rows
     .filter((r) => r.section === section)
     .sort((a, b) => (firstOnly ? a.doc_date.localeCompare(b.doc_date) || a.document_id - b.document_id : b.doc_date.localeCompare(a.doc_date) || b.document_id - a.document_id));
@@ -276,18 +283,71 @@ export function historyGroups(rows: ItemRow[], section: string, ru: Record<strin
     const key = r.doctor_name ?? `\u0000${r.doctor_specialty ?? ""}|${r.institution ?? ""}`;
     const n = norm(r.quote);
     const words = statementWords(r.quote);
-    if (kept.some((k) => same(k, n, words) || sameStatement(k.words, words))) continue;
-    kept.push({ n, words });
+    // loose: different ICD-10 codes printed on both are different diagnoses, however alike the words
+    const icd = r.icd10 ? r.icd10.toUpperCase().replace(/\s+/g, "") : null;
+    if (kept.some((k) => !(loose && k.icd && icd && k.icd !== icd) && (same(k, n, words) || (loose ? similar(k.words, words) : sameStatement(k.words, words))))) continue;
+    kept.push({ n, words, icd });
     let g = groups.get(key);
     if (!g) {
       g = { doctor: r.doctor_name, role: [r.doctor_specialty ?? r.study_type, r.institution].filter(Boolean).join(" · ") || null, last: r.doc_date, entries: [] };
       groups.set(key, g);
     }
     if (r.doc_date > g.last) g.last = r.doc_date;
-    g.entries.push({ date: r.doc_date, text: r.quote, ru: ru[r.quote] ?? null, icd10: r.icd10 });
+    g.entries.push({ date: r.doc_date, doc: r.document_id, text: r.quote, ru: ru[r.quote] ?? null, icd10: r.icd10 });
   }
   for (const g of groups.values()) g.entries.sort((x, y) => y.date.localeCompare(x.date));
   return [...groups.values()].sort((a, b) => b.last.localeCompare(a.last));
+}
+
+/**
+ * Anamnesis lines that are not the patient's history and are left out of the «Анамнез» list:
+ * - drug lists ("FA: Furon, Xarelto, …", "Farmaka: …", "Glucophage 750mg XR 0-0-1") — the drugs have their own sections;
+ * - a result still to come ("Byl vyšetřen na urologii, zprávu přinese.", "Byla na denzitometrii, výsledek zatím neví.");
+ * - only the name of a treating doctor ("Ambulantní urolog: dr.Stolz").
+ */
+export function anamnesisNoise(q: string): boolean {
+  const t = q.trim();
+  if (/^(?:FA|Farmaka|Farmakologická anamnéza|Medikace|Léky|Chronická medikace|Trvalá medikace|Лекарства|Препараты)\s*:/i.test(t)) return true;
+  // one drug with its dose and scheme: "Letrox 100ug 1-0-0 dlouhodobě stabilní dávka"
+  if (t.length < 90 && /^\p{L}[\p{L}\-]+\s+\d/u.test(t) && /\d\s*(?:mg|ug|µg|mcg|g|ml|IU|j)\b/i.test(t) && /\b\d+(?:[.,]\d+)?\s*-\s*\d+(?:[.,]\d+)?\s*-\s*\d+/.test(t)) return true;
+  if (/zprávu\s+přinese|přinese\s+zprávu|zprávu\s+dodá|dodá\s+zprávu|výsledek\s+(?:zatím|ještě)\s+neví|принес[её]т\s+заключение/i.test(t)) return true;
+  if (/^[^:]{2,40}:\s*(?:MUDr|dr)\.?\s*\p{Lu}[\p{L}\-]*\.?\s*$/u.test(t)) return true;
+  return false;
+}
+
+/**
+ * Lines among the diagnoses that are paperwork, not a diagnosis: a lab order ("Laboratorní žádanka NEFR32403 *ODESLÁNO*"),
+ * billed procedures ("Výkony (Ambulantní): 18021 (N189)", "Provedené výkony: DG:D21.2"), the insurer ("Plátce : 111"),
+ * a referral form ("Poukaz na vyšetření: DG: E89.0"). Left out of the «Диагнозы» list.
+ */
+export function diagnosisNoise(q: string): boolean {
+  return /laboratorní\s+žádank|\bžádank[ay]\b|\*\s*ODESL|^\s*(?:provedené\s+)?výkony\b|^\s*plátce\b|^\s*poukaz\s+na\s+vyšetření/i.test(q);
+}
+
+/**
+ * One list for a section, not split by doctor: every statement once, at its EARLIEST appearance — a later one that
+ * repeats it, continues it or shares most of its words is dropped (historyGroups firstOnly + loose); each with its document; newest first.
+ */
+export function historyList(rows: ItemRow[], section: string, ru: Record<string, string>): HistoryEntry[] {
+  const noise = section === "anamnesis" ? anamnesisNoise : section === "diagnosis" ? diagnosisNoise : null;
+  const kept = noise ? rows.filter((r) => r.section !== section || !noise(r.quote)) : rows;
+  return historyGroups(kept, section, ru, true, true)
+    .flatMap((g) => g.entries)
+    .sort((a, b) => b.date.localeCompare(a.date) || b.doc - a.doc);
+}
+
+export interface HistoryDocEntry { date: string; doc: number; lines: { text: string; ru: string | null; icd10: string | null }[] }
+
+/** historyList joined by document: the statements of one document make one entry (in their order), newest first. */
+export function historyByDocument(rows: ItemRow[], section: string, ru: Record<string, string>): HistoryDocEntry[] {
+  const out: HistoryDocEntry[] = [];
+  const byDoc = new Map<number, HistoryDocEntry>();
+  for (const e of historyList(rows, section, ru)) {
+    let d = byDoc.get(e.doc);
+    if (!d) { byDoc.set(e.doc, (d = { date: e.date, doc: e.doc, lines: [] })); out.push(d); }
+    d.lines.push({ text: e.text, ru: e.ru, icd10: e.icd10 });
+  }
+  return out;
 }
 
 // ---------- actual drug scheme (from the latest medication list) ----------
@@ -462,4 +522,69 @@ export function vitalsFromItems(items: DashItem[], known: KnownHeight[] = []): V
   return list
     .map(({ _bmiPrinted, ...r }) => (void _bmiPrinted, r))
     .sort((a, b) => b.date.localeCompare(a.date) || b.doc - a.doc);
+}
+
+// ---------- heart examinations: ECG, echocardiography, Holter ECG, ABPM (from the examination texts) ----------
+
+export type CardioKind = "ecg" | "holter" | "abpm" | "echo";
+export interface CardioLine {
+  text: string;
+  ru: string | null;
+}
+export interface CardioEntry { date: string; doc: number; kind: CardioKind; lines: CardioLine[] }
+
+const ABPM_RE = /\bABPM\b|\bTK\s*-?\s*holter/i;
+const HOLTER_RE = /holter/i;
+const ECG_RE = /\b(?:EKG|ECG)\b|ЭКГ|\bQRS\b|\bQTc?\b|\bPQ\s*\d/i;
+// No bare "TTE": it is also a total thyroidectomy. Catheterization lines (LVG, SKG) are not echo.
+const ECHO_RE = /echokardio|\becho\b|ЭхоКГ|УЗИ сердца|levá komora|\bLKd\b|\bEF\s*LK\b|\bEFLK\b|\bEF\b|\bEFPK\b|MAPSE|TAPSE|\bPASP\b|LVEDP|chlop|regurgitac|mitráln|trikuspid|aortální:|pulmonální:|perikard|hypokin|poruchy kinetiky|srdečních oddíl|dilatace\s+(?:obou\s+|všech\s+)?(?:síní|srdečních)|septum síní/i;
+const NOT_ECHO_RE = /\bLVG\b|\bSKG\b/;
+// A line after a Holter heading without its own keyword: heart rate, ectopy, pauses — the Holter ECG.
+const HOLTER_CONT_RE = /frekvenc|\bTF\b|ektopi|dysrytm|stah|\bKES\b|\bKT\b|\bAVB\b|pauz|kuplet|tachykard/i;
+
+function cardioKind(q: string, prev: CardioKind | null): CardioKind | null {
+  if (ABPM_RE.test(q)) return "abpm";
+  if (HOLTER_RE.test(q)) return "holter";
+  if ((prev === "holter" || prev === "abpm") && HOLTER_CONT_RE.test(q)) return "holter";
+  if (prev && /^\s*Z\s*:/.test(q)) return prev;
+  if (ECG_RE.test(q)) return "ecg";
+  if (ECHO_RE.test(q) && !NOT_ECHO_RE.test(q)) return "echo";
+  return null;
+}
+
+const KIND_ORDER: CardioKind[] = ["ecg", "holter", "abpm", "echo"];
+
+/**
+ * ECG, echo, Holter ECG and ABPM descriptions from the examination lines (findings and the doctor's conclusion),
+ * one entry per document and kind, newest first. A line copied unchanged from an older document is left out
+ * (the doctor carried the old description over); an entry with nothing new is left out too.
+ */
+export function cardioStudies(items: DashItem[], ru: Record<string, string> = {}): CardioEntry[] {
+  const entries = new Map<string, CardioEntry>();
+  let prevDoc = -1, prevSection = "", prev: CardioKind | null = null;
+  // items come in document order (date, document, line), so a line can continue the one before it
+  for (const i of items) {
+    if (i.section !== "finding" && i.section !== "conclusion") { continue; }
+    if (i.doc !== prevDoc || i.section !== prevSection) prev = null;
+    prevDoc = i.doc; prevSection = i.section;
+    const kind = cardioKind(i.quote, prev);
+    prev = kind;
+    if (!kind) continue;
+    const key = `${i.doc}|${kind}`;
+    const e = entries.get(key) ?? { date: i.date, doc: i.doc, kind, lines: [] };
+    e.lines.push({ text: i.quote, ru: ru[i.quote] ?? null });
+    entries.set(key, e);
+  }
+  const list = [...entries.values()];
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  const firstDoc = new Map<string, number>();
+  for (const e of [...list].sort((a, b) => a.date.localeCompare(b.date) || a.doc - b.doc)) {
+    e.lines = e.lines.filter((l) => {
+      const k = `${e.kind}|${norm(l.text)}`;
+      const f = firstDoc.get(k);
+      if (f === undefined) firstDoc.set(k, e.doc);
+      return f === undefined || f === e.doc;
+    });
+  }
+  return list.filter((e) => e.lines.length).sort((a, b) => b.date.localeCompare(a.date) || b.doc - a.doc || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
 }

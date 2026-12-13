@@ -7,7 +7,7 @@ import type { ResearchResult } from "./research.js";
 import { beforeAfter, buildCourses, type BeforeAfter, type MedCourse } from "./medications.js";
 import { categorize } from "./categories.js";
 import { ANALYTES, normalizeUnit } from "./analytes.js";
-import { computeIndices, currentMedications, doctorDiagnoses, historyGroups, summarizePanels, vitalsFromItems, type HistoryGroup, type MedsNow, type PanelSummary, type VitalRow } from "./panels.js";
+import { cardioStudies, computeIndices, currentMedications, doctorDiagnoses, historyByDocument, summarizePanels, vitalsFromItems, type CardioEntry, type HistoryDocEntry, type MedsNow, type PanelSummary, type VitalRow } from "./panels.js";
 
 export interface DashPoint {
   date: string;
@@ -83,13 +83,19 @@ export interface DashboardData {
   /** Diagnoses and conclusions from doctors, newest first. */
   diagnoses: { date: string; text: string; who: string | null; icd10: string | null }[];
   /** Anamnesis and diagnoses from the doctors' conclusions, grouped by doctor. */
-  history: { anamnesis: HistoryGroup[]; diagnoses: HistoryGroup[] };
+  history: { anamnesis: HistoryDocEntry[]; diagnoses: HistoryDocEntry[] };
   /** Every document of the patient by number: what it is, where and when (shown instead of «документ №N»). */
   docs: Record<number, { date: string; type: string; spec: string | null; inst: string | null }>;
   /** What the patient takes now: the drugs of the latest medication list, with doses. */
   meds_now: MedsNow;
   /** Blood pressure, pulse, height, weight and BMI from the examinations, newest first. */
   vitals: VitalRow[];
+  /** ECG, echocardiography, Holter ECG and ABPM descriptions, one entry per document and kind, newest first. */
+  cardio: CardioEntry[];
+  /** Database document id → the page with the original (only when served by the app). */
+  doc_links?: Record<number, string>;
+  /** Russian text for what the documents print in another language (quotes, doses, analyte names, units, specialties). */
+  ru: Record<string, string>;
   /** Every drug × analyte pair: last value before the first prescription and values after it. */
   links: BeforeAfter[];
   /** Latest saved review; `stale` = the data changed after it was written. */
@@ -235,10 +241,12 @@ export function buildDashboardData(store: Store, patientId: number): DashboardDa
     docs: Object.fromEntries(store.listDocuments(patientId).map((d) => [d.id, { date: d.doc_date, type: d.doc_type, spec: d.study_type ?? d.doctor_specialty, inst: d.institution }])),
     meds_now: currentMedications(items),
     vitals: vitalsFromItems(items, store.heights(patientId)),
+    cardio: cardioStudies(items, store.translations("ru")),
+    ru: store.translations("ru"),
     history: (() => {
       const rows = store.items(patientId, ["anamnesis", "diagnosis"]);
       const ru = store.translations("ru");
-      return { anamnesis: historyGroups(rows, "anamnesis", ru), diagnoses: historyGroups(rows, "diagnosis", ru, true) };
+      return { anamnesis: historyByDocument(rows, "anamnesis", ru), diagnoses: historyByDocument(rows, "diagnosis", ru) };
     })(),
   };
 }
@@ -289,8 +297,9 @@ h1 { font-size: 22px; margin: 0; } h2 { font-size: 17px; margin: 28px 0 10px; }
 .filters select, .filters button { font: inherit; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
 #range { margin: 0 4px; }
 .history { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 12px; }
+.history.one { grid-template-columns: 1fr; } .history li .src { color: var(--text-secondary); font-size: 12px; } .history li .src a { color: var(--series-1); }
 .history .hcard h3 { display: block; margin-bottom: 2px; } .history .role { color: var(--text-secondary); font-size: 12px; margin-bottom: 6px; }
-.history li .d { color: var(--text-secondary); font-size: 12px; margin-right: 4px; } .history .cs { color: var(--text-secondary); font-size: 12px; display: block; }
+.history li .d { color: var(--text-secondary); font-size: 12px; margin-right: 4px; } .history li .hl { display: block; } .history li .hl::before { content: \"• \"; color: var(--text-secondary); } .history .cs { color: var(--text-secondary); font-size: 12px; display: block; }
 .langsw { display: inline-flex; gap: 0; margin-left: 8px; vertical-align: middle; }
 .langsw button { font: inherit; font-size: 12px; padding: 2px 9px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-secondary); cursor: pointer; }
 .langsw button:first-child { border-radius: 6px 0 0 6px; } .langsw button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
@@ -362,6 +371,9 @@ details.cat.pair .pbody { padding: 4px 16px 14px; border-top: 1px solid var(--gr
 .health { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 12px; }
 .hcard { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
 .hcard h3 { margin: 0 0 6px; font-size: 15px; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.cardio { display: flex; flex-direction: column; gap: 10px; }
+.cardio .hcard h3 { justify-content: flex-start; flex-wrap: wrap; } .cardio .kind { font-weight: 600; } .cardio .src { font-size: 12px; font-weight: 400; color: var(--text-secondary); }
+.cardio .src a { color: var(--series-1); }
 .hcard ul { margin: 0; padding-left: 18px; } .hcard li { margin: 2px 0; font-size: 13px; }
 .st { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
 .st.attention { background: var(--warning); color: #0b0b0b; } .st.ok { background: var(--band); color: var(--good-text); } .st.nodata { background: var(--band); color: var(--text-secondary); }
@@ -476,16 +488,19 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
 <div class="stale" id="unconfirmed" hidden></div>
 <h2 id="anamnesis-title">Анамнез</h2>
 <div class="note" style="margin:-4px 0 10px" id="anamnesis-note"></div>
-<div class="history" id="anamnesis"></div>
+<div class="history one" id="anamnesis"></div>
 <h2 id="diagnoses-title">Диагнозы</h2>
 <div class="note" style="margin:-4px 0 10px" id="diagnoses-note"></div>
-<div class="history" id="diagnoses"></div>
+<div class="history one" id="diagnoses"></div>
 <h2 data-t>Актуальные схемы препаратов</h2>
 <div class="note" style="margin:-4px 0 10px" id="meds-now-note"></div>
 <div class="review" id="meds-now"></div>
 <h2 data-t>Давление, рост / вес, ИМТ</h2>
 <div class="note" style="margin:-4px 0 10px" id="vitals-note"></div>
 <div class="review" id="vitals"></div>
+<h2 data-t>Сердце: ЭКГ, УЗИ сердца, Холтер</h2>
+<div class="note" style="margin:-4px 0 10px" id="cardio-note"></div>
+<div class="cardio" id="cardio"></div>
 <h2 data-t>Состояние здоровья: что не так</h2>
 <div class="note" style="margin:-4px 0 10px" data-t>Сводка цифр из подтверждённых анализов по группам связанных показателей и диагнозы из выписок. Это не диагноз: что это значит, объяснит врач (или обзор Claude ниже).</div>
 <div class="health" id="health"></div>
@@ -527,9 +542,11 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   // ---------- language: Russian (default) / Czech; the choice is remembered on this device ----------
   var LANG = "ru";
   try { if (localStorage.getItem("health-kite-lang") === "cs") LANG = "cs"; } catch (e) {}
-  var CS = {"Период":"Období","Всё время":"Celé období","Последний год":"Poslední rok","Последние 3 года":"Poslední 3 roky","Последние 5 лет":"Posledních 5 let","Тема":"Motiv","Состояние здоровья: что не так":"Zdravotní stav: co není v pořádku","Сводка цифр из подтверждённых анализов по группам связанных показателей и диагнозы из выписок. Это не диагноз: что это значит, объяснит врач (или обзор Claude ниже).":"Souhrn čísel z potvrzených rozborů podle skupin souvisejících ukazatelů a diagnózy z lékařských zpráv. Není to diagnóza: co to znamená, vysvětlí lékař (nebo přehled od Claude níže).","Вне нормы в последних анализах":"Mimo normu v posledních rozborech","Все анализы по категориям":"Všechny rozbory podle kategorií","Каждая строка — показатель, столбцы — даты по возрастанию (свежие справа; таблицу можно листать вбок). ▲▼ — вне нормы бланка; нажмите на категорию, чтобы раскрыть или свернуть.":"Každý řádek je ukazatel, sloupce jsou data vzestupně (nejnovější vpravo; tabulku lze posouvat do strany). ▲▼ — mimo normu z laboratorní zprávy; kliknutím na kategorii ji rozbalíte nebo sbalíte.","Обзор: что видно по всем данным":"Přehled: co je vidět ze všech dat","Препараты и показатели":"Léky a ukazatele","Группы связанных показателей":"Skupiny souvisejících ukazatelů","Остальные показатели":"Ostatní ukazatele","График — только у показателей, измеренных хотя бы дважды. Измеренные один раз — только в таблице «Все анализы по категориям» выше; со вторым измерением показатель появится здесь.":"Graf mají jen ukazatele změřené alespoň dvakrát. Ty změřené jednou jsou jen v tabulce „Všechny rozbory podle kategorií“ výše; po druhém měření se ukazatel objeví zde.","Заключения и исследования":"Závěry a vyšetření","Свежие исследования по проблемам пациента":"Nové studie k problémům pacienta","Построено по подтверждённым данным health-kite. Нормы — те, что напечатаны в бланках лабораторий. Это обзор для разговора с врачом, а не диагноз.":"Sestaveno z potvrzených dat health-kite. Normy jsou ty, které jsou vytištěny v laboratorních zprávách. Je to přehled pro rozhovor s lékařem, nikoli diagnóza.","Закрыть":"Zavřít","health-kite — сводка анализов":"health-kite — přehled rozborů","Диагнозы":"Diagnózy","Заключение":"Závěr","Препараты":"Léky","Рекомендации":"Doporučení","Данные осмотра / исследования":"Nálezy z vyšetření","Жалобы":"Obtíže","Анамнез":"Anamnéza","Заключение врача":"Lékařská zpráva","Исследование":"Vyšetření","▲ выше нормы":"▲ nad normou","▼ ниже нормы":"▼ pod normou","▲ выше":"▲ nad","▼ ниже":"▼ pod","выше нормы":"nad normou","ниже нормы":"pod normou","Данные обезличены: без имени и даты рождения · сводка построена ":"Data jsou anonymizována: bez jména a data narození · přehled vytvořen ","Предпросмотр: {0} из {1} документов добавлены только по автоматическим проверкам, без вашей проверки в отчёте. В них вошли лишь значения, прошедшие все проверки; остальные ждут ручной сверки.":"Náhled: {0} z {1} dokumentů bylo přidáno jen na základě automatických kontrol, bez vaší kontroly ve zprávě. Zahrnuty jsou pouze hodnoty, které prošly všemi kontrolami; ostatní čekají na ruční ověření.","Только анализы за последний год (с {0}): последнее измерение показателя вне нормы бланка.":"Pouze rozbory za poslední rok (od {0}): poslední měření ukazatele je mimo normu z laboratorní zprávy.","За последний год все последние измерения в пределах норм, напечатанных в бланках.":"Za poslední rok jsou všechna poslední měření v mezích norem vytištěných v laboratorních zprávách.","норма ":"norma "," норма ":" norma ","Пока нет показателей, измеренных дважды.":"Zatím nejsou žádné ukazatele změřené dvakrát.","Нет анализов за выбранный период.":"Žádné rozbory ve zvoleném období.","Подборка ещё не составлена. Запустите: npm run db -- research":"Výběr ještě nebyl sestaven. Spusťte: npm run db -- research","После подборки в базу добавились данные — список проблем мог измениться. Обновить: npm run db -- research":"Po sestavení výběru přibyla v databázi data — seznam problémů se mohl změnit. Aktualizovat: npm run db -- research","Подходящих свежих исследований не нашлось.":"Nebyly nalezeny žádné vhodné nové studie.","Подобрано {0} в PubMed (Национальная медицинская библиотека США): систематические обзоры, метаанализы, рандомизированные исследования и клинические рекомендации за последние 3 года. Пересказ — {1} по аннотации. В PubMed отправлялись только медицинские термины: {2}. Исследования описывают группы людей, а не вас лично — обсуждайте с врачом.":"Vybráno {0} v PubMed (Národní lékařská knihovna USA): systematické přehledy, metaanalýzy, randomizované studie a klinická doporučení za poslední 3 roky. Převyprávění — {1} podle abstraktu. Do PubMed byly odeslány pouze lékařské termíny: {2}. Studie popisují skupiny lidí, nikoli vás osobně — probírejte je s lékařem.","Приём ":"Užívání "," · дальше ":" · poté ","До назначения: ":"Před nasazením: ","анализов нет":"žádné rozbory","Во время приёма: ":"Během užívání: ","После замены":"Po výměně"," на ":" za ","анализов ещё нет":"zatím žádné rozbory","Этот показатель обычно не связывают с этим препаратом — пара выбрана вручную.":"Tento ukazatel se s tímto lékem obvykle nespojuje — dvojice byla vybrána ručně.","В подтверждённых выписках нет назначенных препаратов.":"V potvrzených zprávách nejsou žádné předepsané léky.","Полоса — время приёма по выпискам: от первого назначения до замены другим препаратом той же группы (серая черта) или до конца данных. Когда приём реально начался и закончился, выписки точно не говорят. Совпадение по времени — не доказательство, что изменение вызвано препаратом. Обсуждайте с врачом.":"Pruh je doba užívání podle zpráv: od prvního předepsání do výměny jiným lékem stejné skupiny (šedá čárka) nebo do konce dat. Kdy užívání skutečně začalo a skončilo, zprávy přesně neuvádějí. Časová shoda není důkaz, že změnu způsobil lék. Probírejte s lékařem.","Препарат и его анализы":"Lék a jeho rozbory","Другая пара":"Jiná dvojice","Препарат":"Lék","Показатель":"Ukazatel","— выберите показатель —":"— vyberte ukazatel —","обычно связан с препаратом":"obvykle spojeno s lékem","другие показатели":"další ukazatele","Сравнить":"Porovnat","с показателем":"s ukazatelem"," · связанные показатели: ":" · související ukazatele: "," · связанных показателей в базе нет":" · související ukazatele v databázi nejsou","документ №":"dokument č. ","● обсудить с врачом в ближайшее время":"● probrat s lékařem v nejbližší době","▲ обратить внимание":"▲ věnovat pozornost","○ к сведению":"○ pro informaci","Обзор ещё не составлен. Запустите: npm run db -- review":"Přehled ještě nebyl sestaven. Spusťte: npm run db -- review","После этого обзора в базу добавились или изменились данные — обзор мог устареть. Обновить: npm run db -- review":"Po vytvoření tohoto přehledu přibyla nebo se změnila data v databázi — přehled mohl zastarat. Aktualizovat: npm run db -- review","Чего не хватает для выводов":"Co chybí pro závěry","Отброшенные выводы без подтверждения в данных ({0})":"Zamítnuté závěry bez potvrzení v datech ({0})","Составлено {0} ({1}) по подтверждённым данным. Модель видела год рождения, но не имя. Это наблюдения и вопросы для врача, а не диагноз и не назначение лечения.":"Vytvořeno {0} ({1}) z potvrzených dat. Model viděl rok narození, ale ne jméno. Jsou to postřehy a otázky pro lékaře, nikoli diagnóza ani předpis léčby.","✓ ссылки и числа проверены":"✓ odkazy a čísla ověřeny","⚠ проверьте: есть замечания":"⚠ zkontrolujte: jsou připomínky","✕ не подтверждено":"✕ nepotvrzeno","Вопрос врачу: ":"Otázka pro lékaře: ","Текст обзора и подборки написан по-русски (его составляет модель); переведён только интерфейс.":"Text přehledu a výběru studií je napsán rusky (sestavuje ho model); přeloženo je pouze rozhraní.","посчитано программой":"spočítal program","измерений: ":"měření: "," · последнее ":" · poslední ","Нечисловые результаты — только в таблице.":"Nečíselné výsledky jsou jen v tabulce.","Нормы в разных бланках различаются; закрашена норма последнего анализа.":"Normy se v různých zprávách liší; vybarvena je norma posledního rozboru.","есть отклонения":"jsou odchylky","в норме":"v normě","нет данных":"žádná data",": показать анализы группы в таблице":": zobrazit rozbory skupiny v tabulce","Анализы группы в таблице ↓":"Rozbory skupiny v tabulce ↓","Общий график":"Společný graf","Значение":"Hodnota","Норма":"Norma","Дата":"Datum","Документ":"Dokument","Таблица значений":"Tabulka hodnot","с ":"od "," · по ":" · do ","(заменён на ":"(nahrazen "," по ":" do "," — продолжается по последней выписке":" — pokračuje podle poslední zprávy"," измерений, последнее ":" měření, poslední ","норма":"norma"," — конец приёма":" — konec užívání",", дальше ":", poté "," — общий график":" — společný graf","Показать все":"Zobrazit vše","Скрыть все":"Skrýt vše","Только вне нормы":"Jen mimo normu","Свернуть ↑":"Sbalit ↑","Анализы":"Laboratorní výsledky","История приема препаратов":"Historie užívání léků","Препаратов: {0} — нажмите, чтобы раскрыть":"Léků: {0} — kliknutím rozbalíte","Актуальные схемы препаратов":"Aktuální schémata léků","Давление, рост / вес, ИМТ":"Tlak, výška / váha, BMI","В подтверждённых документах нет списка препаратов.":"V potvrzených dokumentech není seznam léků.","По последнему списку препаратов в документах — от {0} ({1}). Это то, что записал врач, а не подтверждённый приём. Схема 1-0-0 — таблеток утром, днём и вечером.":"Podle posledního seznamu léků v dokumentech — ze dne {0} ({1}). Je to to, co zapsal lékař, ne potvrzené užívání. Schéma 1-0-0 znamená tablety ráno, v poledne a večer.","Доза / схема":"Dávka / schéma","Впервые в записях":"Poprvé v záznamech","Последняя запись":"Poslední záznam","раньше: ":"dříve: ","Доза":"Dávka","Были в прошлых записях, в последнем списке нет ({0})":"Byly v dřívějších záznamech, v posledním seznamu nejsou ({0})","Давление, мм рт. ст.":"Tlak, mmHg","Пульс, уд/мин":"Puls, tepů/min","Рост, см":"Výška, cm","Вес, кг":"Váha, kg","ИМТ":"BMI","В подтверждённых осмотрах нет давления, роста и веса.":"V potvrzených vyšetřeních není tlak, výška ani váha.","От новых к старым, за всё время. Значения взяты из текста осмотров в документах.":"Od nejnovějších po nejstarší, za celou dobu. Hodnoty jsou převzaty z textu vyšetření v dokumentech.","Рост — заданный в базе по периодам (а не напечатанный в документе); ИМТ посчитан по нему.":"Výška je zadaná v databázi podle období (ne vytištěná v dokumentu); BMI je spočítáno z ní.","Левотироксин":"Levotyroxin","Тиамазол":"Thiamazol","Метформин":"Metformin","Ситаглиптин":"Sitagliptin","Статин":"Statin","Препарат железа":"Přípravek železa","Витамин D":"Vitamin D","Витамин B12":"Vitamin B12","Кальций":"Vápník","Магний":"Hořčík","клинические рекомендации":"klinická doporučení","метаанализ":"metaanalýza","систематический обзор":"systematický přehled","рандомизированное исследование":"randomizovaná studie","Скрыть с графика":"Skrýt z grafu","Показать на графике":"Zobrazit v grafu","Шкала общая для всех: серая полоса — норма бланка (низ — нижняя граница, верх — верхняя). У каждого значения своя норма из его бланка, поэтому разные единицы можно сравнивать. Наведите на линию — всплывёт, что это за анализ, и настоящие числа за эту дату. Клик по показателю в списке слева — показать или скрыть; ▲▼ — бывал вне нормы.":"Stupnice je společná pro všechny: pruh je norma z laboratorní zprávy (dole spodní hranice, nahoře horní). Každá hodnota má vlastní normu ze své zprávy, proto lze porovnávat různé jednotky. Najeďte na čáru — zobrazí se, o jaký rozbor jde, a skutečná čísla k danému datu. Kliknutím na ukazatel v seznamu vlevo ho zobrazíte nebo skryjete; ▲▼ — byl někdy mimo normu.","Без нормы в бланке, поэтому не на общем графике: {0} — смотрите их отдельные графики в группе.":"Bez normy ve zprávě, proto ne na společném grafu: {0} — viz jejich samostatné grafy ve skupině.","Выберите показатели в списке слева или нажмите «Показать все».":"Vyberte ukazatele v seznamu vlevo nebo klikněte na „Zobrazit vše“.","Общий график: ":"Společný graf: ","верхняя граница":"horní hranice","нижняя граница":"dolní hranice","выше нормы ▲":"nad normou ▲","ниже нормы ▼":"pod normou ▼","всего анализов":"celkem rozborů","показателей: ":"ukazatelů: "," · дат: ":" · dat: "," · вне нормы в последнем анализе: ":" · mimo normu v posledním rozboru: ","Нет заключений за выбранный период.":"Žádné závěry ve zvoleném období."," · МКБ-10 ":" · MKN-10 ","Общий холестерин / HDL":"Celkový cholesterol / HDL","non-HDL (общий − HDL)":"non-HDL (celkový − HDL)","Триглицериды / HDL":"Triglyceridy / HDL","Индекс атерогенности плазмы log(TG/HDL)":"Aterogenní index plazmy log(TG/HDL)","NLR — нейтрофилы / лимфоциты":"NLR — neutrofily / lymfocyty"};
+  var CS = {"Период":"Období","Всё время":"Celé období","Последний год":"Poslední rok","Последние 3 года":"Poslední 3 roky","Последние 5 лет":"Posledních 5 let","Тема":"Motiv","Состояние здоровья: что не так":"Zdravotní stav: co není v pořádku","Сводка цифр из подтверждённых анализов по группам связанных показателей и диагнозы из выписок. Это не диагноз: что это значит, объяснит врач (или обзор Claude ниже).":"Souhrn čísel z potvrzených rozborů podle skupin souvisejících ukazatelů a diagnózy z lékařských zpráv. Není to diagnóza: co to znamená, vysvětlí lékař (nebo přehled od Claude níže).","Вне нормы в последних анализах":"Mimo normu v posledních rozborech","Все анализы по категориям":"Všechny rozbory podle kategorií","Каждая строка — показатель, столбцы — даты по возрастанию (свежие справа; таблицу можно листать вбок). ▲▼ — вне нормы бланка; нажмите на категорию, чтобы раскрыть или свернуть.":"Každý řádek je ukazatel, sloupce jsou data vzestupně (nejnovější vpravo; tabulku lze posouvat do strany). ▲▼ — mimo normu z laboratorní zprávy; kliknutím na kategorii ji rozbalíte nebo sbalíte.","Обзор: что видно по всем данным":"Přehled: co je vidět ze všech dat","Препараты и показатели":"Léky a ukazatele","Группы связанных показателей":"Skupiny souvisejících ukazatelů","Остальные показатели":"Ostatní ukazatele","График — только у показателей, измеренных хотя бы дважды. Измеренные один раз — только в таблице «Все анализы по категориям» выше; со вторым измерением показатель появится здесь.":"Graf mají jen ukazatele změřené alespoň dvakrát. Ty změřené jednou jsou jen v tabulce „Všechny rozbory podle kategorií“ výše; po druhém měření se ukazatel objeví zde.","Заключения и исследования":"Závěry a vyšetření","Свежие исследования по проблемам пациента":"Nové studie k problémům pacienta","Построено по подтверждённым данным health-kite. Нормы — те, что напечатаны в бланках лабораторий. Это обзор для разговора с врачом, а не диагноз.":"Sestaveno z potvrzených dat health-kite. Normy jsou ty, které jsou vytištěny v laboratorních zprávách. Je to přehled pro rozhovor s lékařem, nikoli diagnóza.","Закрыть":"Zavřít","health-kite — сводка анализов":"health-kite — přehled rozborů","Диагнозы":"Diagnózy","Заключение":"Závěr","Препараты":"Léky","Рекомендации":"Doporučení","Данные осмотра / исследования":"Nálezy z vyšetření","Жалобы":"Obtíže","Анамнез":"Anamnéza","Заключение врача":"Lékařská zpráva","Исследование":"Vyšetření","▲ выше нормы":"▲ nad normou","▼ ниже нормы":"▼ pod normou","▲ выше":"▲ nad","▼ ниже":"▼ pod","выше нормы":"nad normou","ниже нормы":"pod normou","Данные обезличены: без имени и даты рождения · сводка построена ":"Data jsou anonymizována: bez jména a data narození · přehled vytvořen ","Предпросмотр: {0} из {1} документов добавлены только по автоматическим проверкам, без вашей проверки в отчёте. В них вошли лишь значения, прошедшие все проверки; остальные ждут ручной сверки.":"Náhled: {0} z {1} dokumentů bylo přidáno jen na základě automatických kontrol, bez vaší kontroly ve zprávě. Zahrnuty jsou pouze hodnoty, které prošly všemi kontrolami; ostatní čekají na ruční ověření.","Только анализы за последний год (с {0}): последнее измерение показателя вне нормы бланка.":"Pouze rozbory za poslední rok (od {0}): poslední měření ukazatele je mimo normu z laboratorní zprávy.","За последний год все последние измерения в пределах норм, напечатанных в бланках.":"Za poslední rok jsou všechna poslední měření v mezích norem vytištěných v laboratorních zprávách.","норма ":"norma "," норма ":" norma ","Пока нет показателей, измеренных дважды.":"Zatím nejsou žádné ukazatele změřené dvakrát.","Нет анализов за выбранный период.":"Žádné rozbory ve zvoleném období.","Подборка ещё не составлена. Запустите: npm run db -- research":"Výběr ještě nebyl sestaven. Spusťte: npm run db -- research","После подборки в базу добавились данные — список проблем мог измениться. Обновить: npm run db -- research":"Po sestavení výběru přibyla v databázi data — seznam problémů se mohl změnit. Aktualizovat: npm run db -- research","Подходящих свежих исследований не нашлось.":"Nebyly nalezeny žádné vhodné nové studie.","Подобрано {0} в PubMed (Национальная медицинская библиотека США): систематические обзоры, метаанализы, рандомизированные исследования и клинические рекомендации за последние 3 года. Пересказ — {1} по аннотации. В PubMed отправлялись только медицинские термины: {2}. Исследования описывают группы людей, а не вас лично — обсуждайте с врачом.":"Vybráno {0} v PubMed (Národní lékařská knihovna USA): systematické přehledy, metaanalýzy, randomizované studie a klinická doporučení za poslední 3 roky. Převyprávění — {1} podle abstraktu. Do PubMed byly odeslány pouze lékařské termíny: {2}. Studie popisují skupiny lidí, nikoli vás osobně — probírejte je s lékařem.","Приём ":"Užívání "," · дальше ":" · poté ","До назначения: ":"Před nasazením: ","анализов нет":"žádné rozbory","Во время приёма: ":"Během užívání: ","После замены":"Po výměně"," на ":" za ","анализов ещё нет":"zatím žádné rozbory","Этот показатель обычно не связывают с этим препаратом — пара выбрана вручную.":"Tento ukazatel se s tímto lékem obvykle nespojuje — dvojice byla vybrána ručně.","В подтверждённых выписках нет назначенных препаратов.":"V potvrzených zprávách nejsou žádné předepsané léky.","Полоса — время приёма по выпискам: от первого назначения до замены другим препаратом той же группы (серая черта) или до конца данных. Когда приём реально начался и закончился, выписки точно не говорят. Совпадение по времени — не доказательство, что изменение вызвано препаратом. Обсуждайте с врачом.":"Pruh je doba užívání podle zpráv: od prvního předepsání do výměny jiným lékem stejné skupiny (šedá čárka) nebo do konce dat. Kdy užívání skutečně začalo a skončilo, zprávy přesně neuvádějí. Časová shoda není důkaz, že změnu způsobil lék. Probírejte s lékařem.","Препарат и его анализы":"Lék a jeho rozbory","Другая пара":"Jiná dvojice","Препарат":"Lék","Показатель":"Ukazatel","— выберите показатель —":"— vyberte ukazatel —","обычно связан с препаратом":"obvykle spojeno s lékem","другие показатели":"další ukazatele","Сравнить":"Porovnat","с показателем":"s ukazatelem"," · связанные показатели: ":" · související ukazatele: "," · связанных показателей в базе нет":" · související ukazatele v databázi nejsou","документ №":"dokument č. ","● обсудить с врачом в ближайшее время":"● probrat s lékařem v nejbližší době","▲ обратить внимание":"▲ věnovat pozornost","○ к сведению":"○ pro informaci","Обзор ещё не составлен. Запустите: npm run db -- review":"Přehled ještě nebyl sestaven. Spusťte: npm run db -- review","После этого обзора в базу добавились или изменились данные — обзор мог устареть. Обновить: npm run db -- review":"Po vytvoření tohoto přehledu přibyla nebo se změnila data v databázi — přehled mohl zastarat. Aktualizovat: npm run db -- review","Чего не хватает для выводов":"Co chybí pro závěry","Отброшенные выводы без подтверждения в данных ({0})":"Zamítnuté závěry bez potvrzení v datech ({0})","Составлено {0} ({1}) по подтверждённым данным. Модель видела год рождения, но не имя. Это наблюдения и вопросы для врача, а не диагноз и не назначение лечения.":"Vytvořeno {0} ({1}) z potvrzených dat. Model viděl rok narození, ale ne jméno. Jsou to postřehy a otázky pro lékaře, nikoli diagnóza ani předpis léčby.","✓ ссылки и числа проверены":"✓ odkazy a čísla ověřeny","⚠ проверьте: есть замечания":"⚠ zkontrolujte: jsou připomínky","✕ не подтверждено":"✕ nepotvrzeno","Вопрос врачу: ":"Otázka pro lékaře: ","Текст обзора и подборки написан по-русски (его составляет модель); переведён только интерфейс.":"Text přehledu a výběru studií je napsán rusky (sestavuje ho model); přeloženo je pouze rozhraní.","посчитано программой":"spočítal program","измерений: ":"měření: "," · последнее ":" · poslední ","Нечисловые результаты — только в таблице.":"Nečíselné výsledky jsou jen v tabulce.","Нормы в разных бланках различаются; закрашена норма последнего анализа.":"Normy se v různých zprávách liší; vybarvena je norma posledního rozboru.","есть отклонения":"jsou odchylky","в норме":"v normě","нет данных":"žádná data",": показать анализы группы в таблице":": zobrazit rozbory skupiny v tabulce","Анализы группы в таблице ↓":"Rozbory skupiny v tabulce ↓","Общий график":"Společný graf","Значение":"Hodnota","Норма":"Norma","Дата":"Datum","Документ":"Dokument","Таблица значений":"Tabulka hodnot","с ":"od "," · по ":" · do ","(заменён на ":"(nahrazen "," по ":" do "," — продолжается по последней выписке":" — pokračuje podle poslední zprávy"," измерений, последнее ":" měření, poslední ","норма":"norma"," — конец приёма":" — konec užívání",", дальше ":", poté "," — общий график":" — společný graf","Показать все":"Zobrazit vše","Скрыть все":"Skrýt vše","Только вне нормы":"Jen mimo normu","Свернуть ↑":"Sbalit ↑","Анализы":"Laboratorní výsledky","История приема препаратов":"Historie užívání léků","Препаратов: {0} — нажмите, чтобы раскрыть":"Léků: {0} — kliknutím rozbalíte","Актуальные схемы препаратов":"Aktuální schémata léků","Давление, рост / вес, ИМТ":"Tlak, výška / váha, BMI","← Все пациенты":"← Všichni pacienti","Проверка документов":"Kontrola dokumentů","· всё проверено":"· vše zkontrolováno","ждут:":"čeká:","Выйти":"Odhlásit se","Сердце: ЭКГ, УЗИ сердца, Холтер":"Srdce: EKG, echokardiografie, Holter","ожирение (ИМТ 30 и выше)":"obezita (BMI 30 a více)","Жирным — ИМТ 30 и выше: ожирение.":"Tučně — BMI 30 a více: obezita.","ЭКГ (кардиограмма)":"EKG","УЗИ сердца (эхокардиография)":"Echokardiografie","Холтер ЭКГ (суточная запись ЭКГ)":"Holter EKG","Холтер давления (суточное измерение АД)":"Holter TK (ABPM)","В подтверждённых документах нет описаний ЭКГ, УЗИ сердца и Холтера.":"V potvrzených dokumentech nejsou popisy EKG, echokardiografie ani Holteru.","От новых к старым. Описания из документов (на русском — перевод; оригинал — в режиме «Čeština» и по ссылке на документ); дата — дата документа (дата самого исследования, если врач её указал, — в тексте). Текст, перенесённый врачом без изменений из более ранней записи, не повторяется.":"Od nejnovějších po nejstarší. Popisy doslova z dokumentů (originál; ruský překlad je v ruské verzi); datum je datum dokumentu (datum samotného vyšetření, pokud ho lékař uvedl, je v textu). Text, který lékař beze změny převzal z dřívějšího záznamu, se neopakuje.","В подтверждённых документах нет списка препаратов.":"V potvrzených dokumentech není seznam léků.","По последнему списку препаратов в документах — от {0} ({1}). Это то, что записал врач, а не подтверждённый приём. Схема 1-0-0 — таблеток утром, днём и вечером.":"Podle posledního seznamu léků v dokumentech — ze dne {0} ({1}). Je to to, co zapsal lékař, ne potvrzené užívání. Schéma 1-0-0 znamená tablety ráno, v poledne a večer.","Доза / схема":"Dávka / schéma","Впервые в записях":"Poprvé v záznamech","Последняя запись":"Poslední záznam","раньше: ":"dříve: ","Доза":"Dávka","Были в прошлых записях, в последнем списке нет ({0})":"Byly v dřívějších záznamech, v posledním seznamu nejsou ({0})","Давление, мм рт. ст.":"Tlak, mmHg","Пульс, уд/мин":"Puls, tepů/min","Рост, см":"Výška, cm","Вес, кг":"Váha, kg","ИМТ":"BMI","В подтверждённых осмотрах нет давления, роста и веса.":"V potvrzených vyšetřeních není tlak, výška ani váha.","От новых к старым, за всё время. Значения взяты из текста осмотров в документах.":"Od nejnovějších po nejstarší, za celou dobu. Hodnoty jsou převzaty z textu vyšetření v dokumentech.","Рост — заданный в базе по периодам (а не напечатанный в документе); ИМТ посчитан по нему.":"Výška je zadaná v databázi podle období (ne vytištěná v dokumentu); BMI je spočítáno z ní.","Левотироксин":"Levotyroxin","Тиамазол":"Thiamazol","Метформин":"Metformin","Ситаглиптин":"Sitagliptin","Статин":"Statin","Препарат железа":"Přípravek železa","Витамин D":"Vitamin D","Витамин B12":"Vitamin B12","Кальций":"Vápník","Магний":"Hořčík","клинические рекомендации":"klinická doporučení","метаанализ":"metaanalýza","систематический обзор":"systematický přehled","рандомизированное исследование":"randomizovaná studie","Скрыть с графика":"Skrýt z grafu","Показать на графике":"Zobrazit v grafu","Шкала общая для всех: серая полоса — норма бланка (низ — нижняя граница, верх — верхняя). У каждого значения своя норма из его бланка, поэтому разные единицы можно сравнивать. Наведите на линию — всплывёт, что это за анализ, и настоящие числа за эту дату. Клик по показателю в списке слева — показать или скрыть; ▲▼ — бывал вне нормы.":"Stupnice je společná pro všechny: pruh je norma z laboratorní zprávy (dole spodní hranice, nahoře horní). Každá hodnota má vlastní normu ze své zprávy, proto lze porovnávat různé jednotky. Najeďte na čáru — zobrazí se, o jaký rozbor jde, a skutečná čísla k danému datu. Kliknutím na ukazatel v seznamu vlevo ho zobrazíte nebo skryjete; ▲▼ — byl někdy mimo normu.","Без нормы в бланке, поэтому не на общем графике: {0} — смотрите их отдельные графики в группе.":"Bez normy ve zprávě, proto ne na společném grafu: {0} — viz jejich samostatné grafy ve skupině.","Выберите показатели в списке слева или нажмите «Показать все».":"Vyberte ukazatele v seznamu vlevo nebo klikněte na „Zobrazit vše“.","Общий график: ":"Společný graf: ","верхняя граница":"horní hranice","нижняя граница":"dolní hranice","выше нормы ▲":"nad normou ▲","ниже нормы ▼":"pod normou ▼","всего анализов":"celkem rozborů","показателей: ":"ukazatelů: "," · дат: ":" · dat: "," · вне нормы в последнем анализе: ":" · mimo normu v posledním rozboru: ","Нет заключений за выбранный период.":"Žádné závěry ve zvoleném období."," · МКБ-10 ":" · MKN-10 ","Общий холестерин / HDL":"Celkový cholesterol / HDL","non-HDL (общий − HDL)":"non-HDL (celkový − HDL)","Триглицериды / HDL":"Triglyceridy / HDL","Индекс атерогенности плазмы log(TG/HDL)":"Aterogenní index plazmy log(TG/HDL)","NLR — нейтрофилы / лимфоциты":"NLR — neutrofily / lymfocyty"};
   /** The Czech text for a Russian one (the Russian text itself is the key); unknown text stays as it is. */
   function L(ru) { return LANG === "cs" && ru !== undefined && ru !== null && CS[ru] !== undefined ? CS[ru] : ru; }
+  /** Text from the documents (Czech) in Russian mode: its stored Russian translation; as printed in Czech mode or without one. */
+  function T(x) { return LANG === "ru" && x && DATA.ru && DATA.ru[x] !== undefined ? DATA.ru[x] : x; }
   /** L() with {0}, {1}… filled in. */
   function LF(ru) { var s = L(ru); for (var i = 1; i < arguments.length; i++) s = s.split("{" + (i - 1) + "}").join(arguments[i]); return s; }
   function labOf(p) { return p.lab ? L(p.lab) : p.lab; }
@@ -567,9 +584,16 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   function docRef(id, noDate) {
     var d = DATA.docs && DATA.docs[id];
     if (!d) return L("документ №") + id;
-    var out = L(DOC_TYPE[d.type] || d.type) + (d.spec ? ": " + d.spec : "");
+    var out = L(DOC_TYPE[d.type] || d.type) + (d.spec ? ": " + T(d.spec) : "");
     if (d.inst) out += " · " + d.inst;
     return noDate ? out : out + " · " + fmtDate(d.date);
+  }
+  /** The source document as a link to its original when the app knows the page, else as text. */
+  function docLink(id, noDate) {
+    var href = DATA.doc_links && DATA.doc_links[id];
+    if (!href) return document.createTextNode(docRef(id, noDate));
+    var a = el("a", { href: href, target: "_blank", rel: "noopener" }, docRef(id, noDate) + " ↗");
+    return a;
   }
   /** Where a value comes from: the document, or "calculated by the program" for an index. */
   function srcOf(p) { return p.lab === "посчитано программой" ? L(p.lab) : docRef(p.doc, true); }
@@ -621,12 +645,14 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   function render() {
     applyStatic();
     // drug names are Russian class names: keep the original and show the Czech one in Czech mode
-    DATA.courses.forEach(function (c) { if (c.name_ru === undefined) c.name_ru = c.name; c.name = L(c.name_ru); });
+    DATA.courses.forEach(function (c) { if (c.name_ru === undefined) c.name_ru = c.name; c.name = L(T(c.name_ru)); });
+    // analyte names and units as printed (Czech): in Russian mode their translation, everywhere the series are shown
+    DATA.series.forEach(function (s) { if (s.name_orig === undefined) { s.name_orig = s.name; s.unit_orig = s.unit; } s.name = T(s.name_orig); s.unit = T(s.unit_orig); });
     var from = cutoff();
     var inRange = function (d) { return !from || d >= from; };
     IN_RANGE = inRange;
     var series = DATA.series.map(function (s) {
-      return { key: s.key, analyte_id: s.analyte_id, name: s.name, unit: s.unit, points: s.points.filter(function (p) { return inRange(p.date); }) };
+      return { key: s.key, analyte_id: s.analyte_id, name: T(s.name), unit: T(s.unit), points: s.points.filter(function (p) { return inRange(p.date); }) };
     }).filter(function (s) { return s.points.length > 0; });
     var computed = DATA.computed.map(function (s) {
       return { key: s.key, analyte_id: s.analyte_id, name: L(s.name), unit: s.unit, computed: true, points: s.points.filter(function (p) { return inRange(p.date); }) };
@@ -693,6 +719,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     historySection();
     medsNowSection();
     vitalsSection();
+    cardioSection();
     healthSection();
     panelsSection(series.concat(computed), xMin, xMax, numericCount);
     var rest = series.filter(function (s) { return !inPanel[s.key]; });
@@ -817,14 +844,14 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       h.appendChild(el("span", { class: "swatch" }));
       h.appendChild(el("b", null, c.name));
       h.appendChild(el("span", null, " · " + coursePeriod(c) + (c.replaced_by ? " → " + c.replaced_by.name : "")));
-      var targets = DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; }).map(function (s) { return s.name; });
+      var targets = DATA.series.filter(function (s) { return s.analyte_id && c.targets.indexOf(s.analyte_id) >= 0; }).map(function (s) { return T(s.name); });
       h.appendChild(el("span", { class: "muted" }, targets.length ? L(" · связанные показатели: ") + targets.join(", ") : L(" · связанных показателей в базе нет")));
       d.appendChild(h);
       var ul = el("ul", { class: "ev" });
       // the top (newest) line is highlighted for a drug prescribed in the current year
       var thisYear = DATA.generated_at.slice(0, 4);
       c.events.slice().reverse().forEach(function (e, idx) {
-        var li = el("li", idx === 0 && e.date.slice(0, 4) === thisYear ? { class: "cur" } : null, fmtDate(e.date) + (e.who ? " · " + e.who : "") + " · «" + e.quote + "» · " + docRef(e.doc, true));
+        var li = el("li", idx === 0 && e.date.slice(0, 4) === thisYear ? { class: "cur" } : null, fmtDate(e.date) + (e.who ? " · " + T(e.who) : "") + " · «" + T(e.quote) + "» · " + docRef(e.doc, true));
         ul.appendChild(li);
       });
       d.appendChild(ul);
@@ -918,44 +945,46 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   var IN_RANGE = function () { return true; };
   var HTXT = {
     ru: { anamnesis: "Анамнез", diagnoses: "Диагнозы", noDoctor: "Врач не указан в документе",
-      noteA: "Из заключений врачей, по врачам; повторы показаны один раз с датой последнего документа. Это пересказ записей, не оценка.",
-      noteD: "Только то, что записал врач в заключении. Повторы убраны: каждый диагноз показан один раз, по первой записи — с врачом и датой, когда он был записан впервые. Коды МКБ-10 — как напечатаны.",
+      noteA: "Из заключений всех врачей одним списком, от новых записей к старым. Повторы убраны: каждая запись показана один раз — самая ранняя, с датой и ссылкой на документ. Это пересказ записей, не оценка.",
+      noteD: "Только то, что записал врач в заключении, — от всех врачей одним списком, от новых записей к старым. Повторы убраны: каждый диагноз показан один раз — самая ранняя запись, с датой и ссылкой на документ. Коды МКБ-10 — как напечатаны.",
       none: "В подтверждённых заключениях нет записей." },
     cs: { anamnesis: "Anamnéza", diagnoses: "Diagnózy", noDoctor: "Lékař v dokumentu neuveden",
-      noteA: "Z lékařských zpráv, podle lékařů; opakované záznamy jsou uvedeny jednou s datem posledního dokumentu. Text je opis originálu.",
-      noteD: "Pouze to, co lékař zapsal ve zprávě. Opakování jsou odstraněna: každá diagnóza je uvedena jednou, podle prvního zápisu — s lékařem a datem, kdy byla poprvé zapsána. Kódy MKN-10 jsou uvedeny tak, jak jsou v dokumentu.",
+      noteA: "Ze zpráv všech lékařů v jednom seznamu, od nejnovějších záznamů po nejstarší. Opakování jsou odstraněna: každý záznam je uveden jednou — ten nejstarší, s datem a odkazem na dokument. Text je opis originálu.",
+      noteD: "Pouze to, co lékař zapsal ve zprávě, — od všech lékařů v jednom seznamu, od nejnovějších záznamů po nejstarší. Opakování jsou odstraněna: každá diagnóza je uvedena jednou — nejstarší záznam, s datem a odkazem na dokument. Kódy MKN-10 jsou uvedeny tak, jak jsou v dokumentu.",
       none: "V potvrzených zprávách nejsou žádné záznamy." }
   };
-  function historyBlock(id, groups, label, note) {
+  /** Anamnesis or diagnoses: one list across doctors, each statement at its earliest record, with the link to its document. */
+  function listBlock(id, entries, label, note) {
     var root = document.getElementById(id);
     root.replaceChildren();
-    var T = HTXT[LANG];
-    groups = groups.map(function (g) {
-      return { doctor: g.doctor, role: g.role, last: g.last, entries: g.entries.filter(function (e) { return IN_RANGE(e.date); }) };
-    }).filter(function (g) { return g.entries.length; });
-    var title = document.getElementById(id + "-title");
-    title.firstChild.textContent = T[label];
-    document.getElementById(id + "-note").textContent = T[note];
-    if (!groups.length) { root.appendChild(el("div", { class: "muted" }, T.none)); return; }
-    groups.forEach(function (g) {
-      var c = el("div", { class: "hcard" });
-      c.appendChild(el("h3", null, g.doctor || T.noDoctor));
-      if (g.role) c.appendChild(el("div", { class: "role" }, g.role));
-      var ul = el("ul");
-      g.entries.forEach(function (e) {
-        var li = el("li");
-        li.appendChild(el("span", { class: "d" }, fmtDate(e.date)));
-        li.appendChild(document.createTextNode(LANG === "ru" && e.ru ? e.ru : e.text));
-        if (e.icd10) li.appendChild(document.createTextNode(" [" + e.icd10 + "]"));
-        ul.appendChild(li);
+    var H = HTXT[LANG];
+    document.getElementById(id + "-title").firstChild.textContent = H[label];
+    document.getElementById(id + "-note").textContent = H[note];
+    var list = entries.filter(function (e) { return IN_RANGE(e.date); });
+    if (!list.length) { root.appendChild(el("div", { class: "muted" }, H.none)); return; }
+    var c = el("div", { class: "hcard" });
+    var ul = el("ul");
+    list.forEach(function (e) {
+      var li = el("li");
+      li.appendChild(el("span", { class: "d" }, fmtDate(e.date)));
+      // the statements of one document together: one date, one link, each statement on its own line
+      var many = e.lines.length > 1;
+      e.lines.forEach(function (x) {
+        var t = (LANG === "ru" && x.ru ? x.ru : T(x.text)) + (x.icd10 ? " [" + x.icd10 + "]" : "");
+        if (many) li.appendChild(el("span", { class: "hl" }, t)); else li.appendChild(document.createTextNode(t));
       });
-      c.appendChild(ul);
-      root.appendChild(c);
+      var src = el("span", { class: "src" });
+      src.appendChild(document.createTextNode(" — "));
+      src.appendChild(docLink(e.doc, true));
+      li.appendChild(src);
+      ul.appendChild(li);
     });
+    c.appendChild(ul);
+    root.appendChild(c);
   }
   function historySection() {
-    historyBlock("anamnesis", DATA.history.anamnesis, "anamnesis", "noteA");
-    historyBlock("diagnoses", DATA.history.diagnoses, "diagnoses", "noteD");
+    listBlock("anamnesis", DATA.history.anamnesis, "anamnesis", "noteA");
+    listBlock("diagnoses", DATA.history.diagnoses, "diagnoses", "noteD");
   }
 
   // ---------- what is taken now: the drugs of the latest medication list, with doses as written ----------
@@ -983,15 +1012,15 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     if (!m || !m.as_of) { note.textContent = ""; root.appendChild(el("div", { class: "muted" }, L("В подтверждённых документах нет списка препаратов."))); return; }
     note.textContent = LF("По последнему списку препаратов в документах — от {0} ({1}). Это то, что записал врач, а не подтверждённый приём. Схема 1-0-0 — таблеток утром, днём и вечером.", fmtDate(m.as_of), docRef(m.doc, true));
     root.appendChild(plainTable(["Препарат", "Доза / схема", "Впервые в записях", "Последняя запись"], m.current.map(function (d) {
-      var dose = el("span", null, d.dose || "—");
-      if (d.prev_dose) dose.appendChild(el("span", { class: "muted", style: "display:block;font-size:12px" }, L("раньше: ") + d.prev_dose.dose + " (" + fmtDate(d.prev_dose.date) + ")"));
-      return [el("b", null, d.drug), dose, fmtDate(d.since), fmtDate(d.last) + " · " + docRef(d.doc, true)];
+      var dose = el("span", null, T(d.dose) || "—");
+      if (d.prev_dose) dose.appendChild(el("span", { class: "muted", style: "display:block;font-size:12px" }, L("раньше: ") + T(d.prev_dose.dose) + " (" + fmtDate(d.prev_dose.date) + ")"));
+      return [el("b", null, T(d.drug)), dose, fmtDate(d.since), fmtDate(d.last) + " · " + docRef(d.doc, true)];
     })));
     if (m.earlier.length) {
       var det = el("details");
       det.appendChild(el("summary", null, LF("Были в прошлых записях, в последнем списке нет ({0})", m.earlier.length)));
       det.appendChild(plainTable(["Препарат", "Доза", "Последняя запись"], m.earlier.map(function (d) {
-        return [d.drug, d.dose || "—", fmtDate(d.last) + " · " + docRef(d.doc, true)];
+        return [T(d.drug), T(d.dose) || "—", fmtDate(d.last) + " · " + docRef(d.doc, true)];
       })));
       root.appendChild(det);
     }
@@ -1005,11 +1034,44 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     var v = DATA.vitals || [];
     if (!v.length) { note.textContent = ""; root.appendChild(el("div", { class: "muted" }, L("В подтверждённых осмотрах нет давления, роста и веса."))); return; }
     note.textContent = L("От новых к старым, за всё время. Значения взяты из текста осмотров в документах.") +
-      (v.some(function (r) { return r.height_set; }) ? " " + L("Рост — заданный в базе по периодам (а не напечатанный в документе); ИМТ посчитан по нему.") : "");
+      (v.some(function (r) { return r.height_set; }) ? " " + L("Рост — заданный в базе по периодам (а не напечатанный в документе); ИМТ посчитан по нему.") : "") +
+      (v.some(function (r) { return r.bmi !== null && r.bmi >= 30; }) ? " " + L("Жирным — ИМТ 30 и выше: ожирение.") : "");
     var n = function (x) { return x === null || x === undefined ? "—" : fmtNum(x); };
     root.appendChild(plainTable(["Дата", "Давление, мм рт. ст.", "Пульс, уд/мин", "Рост, см", "Вес, кг", "ИМТ", "Документ"], v.map(function (r) {
-      return [fmtDate(r.date), r.bp || "—", n(r.pulse), n(r.height), n(r.weight), (r.bmi === null ? "—" : String(Math.round(r.bmi))), docRef(r.doc, true)];
+      // BMI 30 and above is obesity (WHO): shown in bold
+      var bt = r.bmi === null ? "—" : String(Math.round(r.bmi));
+      var bmi = r.bmi !== null && r.bmi >= 30 ? el("b", { class: "obese", title: L("ожирение (ИМТ 30 и выше)") }, bt) : bt;
+      return [fmtDate(r.date), r.bp || "—", n(r.pulse), n(r.height), n(r.weight), bmi, docRef(r.doc, true)];
     })));
+  }
+
+  // ---------- heart: ECG, echocardiography, Holter ECG, ABPM — every description, newest first, with its document ----------
+  var CARDIO_KIND = { ecg: "ЭКГ (кардиограмма)", echo: "УЗИ сердца (эхокардиография)", holter: "Холтер ЭКГ (суточная запись ЭКГ)", abpm: "Холтер давления (суточное измерение АД)" };
+  function cardioSection() {
+    var root = document.getElementById("cardio");
+    var note = document.getElementById("cardio-note");
+    root.replaceChildren();
+    var v = (DATA.cardio || []).filter(function (e) { return IN_RANGE(e.date); });
+    if (!v.length) { note.textContent = ""; root.appendChild(el("div", { class: "muted" }, L("В подтверждённых документах нет описаний ЭКГ, УЗИ сердца и Холтера."))); return; }
+    note.textContent = L("От новых к старым. Описания из документов (на русском — перевод; оригинал — в режиме «Čeština» и по ссылке на документ); дата — дата документа (дата самого исследования, если врач её указал, — в тексте). Текст, перенесённый врачом без изменений из более ранней записи, не повторяется.");
+    v.forEach(function (e) {
+      var c = el("div", { class: "hcard" });
+      var h = el("h3");
+      h.appendChild(el("span", { class: "d" }, fmtDate(e.date)));
+      h.appendChild(el("span", { class: "kind" }, L(CARDIO_KIND[e.kind] || e.kind)));
+      var src = el("span", { class: "src" });
+      src.appendChild(docLink(e.doc, true));
+      h.appendChild(src);
+      c.appendChild(h);
+      var ul = el("ul");
+      e.lines.forEach(function (l) {
+        var li = el("li");
+        li.appendChild(document.createTextNode(LANG === "ru" && l.ru ? l.ru : T(l.text)));
+        ul.appendChild(li);
+      });
+      c.appendChild(ul);
+      root.appendChild(c);
+    });
   }
 
   function healthSection() {
@@ -1118,7 +1180,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
   }
 
   // "Левотироксин: 25 мкг с 20.12.2025 → 50 мкг с 20.06.2026" — every prescription with its own date
-  function shortDose(d) { var m = d && /\\d+(?:[.,]\\d+)?\\s*[^\\s\\d]+/.exec(d); return m ? m[0] : (d || ""); }
+  function shortDose(d) { d = T(d); var m = d && /\\d+(?:[.,]\\d+)?\\s*[^\\s\\d]+/.exec(d); return m ? m[0] : (d || ""); }
   function laneText(c) {
     // a repeated prescription with the same dose is not repeated in the text (its tick stays on the chart)
     return c.name + ": " + c.events.filter(function (e, i, a) { return i === 0 || shortDose(e.dose) !== shortDose(a[i - 1].dose); }).map(function (e) {
@@ -1211,7 +1273,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       }
       c.events.forEach(function (e, i) {
         var tk = svg("rect", { x: xs[i] - (big ? 2.5 : 1.5), y: yLane + 6, width: big ? 5 : 3, height: big ? 15 : 12, rx: 1.5, fill: "var(--med)" });
-        tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + e.dose : "") + " — «" + e.quote + "», " + docRef(e.doc, true)));
+        tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + T(e.dose) : "") + " — «" + T(e.quote) + "», " + docRef(e.doc, true)));
         lane.appendChild(tk);
         lane.appendChild(svg("line", { x1: xs[i], x2: xs[i], y1: m.t, y2: H - m.b, stroke: "var(--med)", "stroke-width": big ? 1.5 : 1, opacity: 0.6 }));
       });
@@ -1422,7 +1484,7 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
       }
       c.events.forEach(function (e, i) {
         var tk = svg("rect", { x: xs[i] - 1.5, y: yLane + 6, width: 3, height: 12, rx: 1.5, fill: "var(--med)" });
-        tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + e.dose : "") + " — «" + e.quote + "»"));
+        tk.appendChild(svg("title", {}, fmtDate(e.date) + ": " + c.name + (e.dose ? " " + T(e.dose) : "") + " — «" + T(e.quote) + "»"));
         root.appendChild(tk);
         root.appendChild(svg("line", { x1: xs[i], x2: xs[i], y1: m.t, y2: H - m.b, stroke: "var(--med)", "stroke-width": 1, opacity: 0.5 }));
       });
@@ -1657,14 +1719,14 @@ dialog.group .x { font: inherit; font-size: 20px; line-height: 1; background: no
     order.forEach(function (docId) {
       var list = byDoc[docId], first = list[0];
       var d = el("details", { class: "doc" });
-      d.appendChild(el("summary", { class: "when" }, fmtDate(first.date) + " · " + (DOC_TYPE[first.docType] ? L(DOC_TYPE[first.docType]) : first.docType) + (first.who ? ": " + first.who : "")));
+      d.appendChild(el("summary", { class: "when" }, fmtDate(first.date) + " · " + (DOC_TYPE[first.docType] ? L(DOC_TYPE[first.docType]) : first.docType) + (first.who ? ": " + T(first.who) : "")));
       SECTION_ORDER.forEach(function (sec) {
         var xs = list.filter(function (i) { return i.section === sec; });
         if (!xs.length) return;
         d.appendChild(el("div", { class: "sec" }, L(SECTION[sec])));
         var ul = el("ul");
         xs.forEach(function (i) {
-          var li = el("li", null, "«" + i.quote + "»");
+          var li = el("li", null, "«" + T(i.quote) + "»");
           if (i.icd10) li.appendChild(el("span", { class: "muted" }, L(" · МКБ-10 ") + i.icd10));
           ul.appendChild(li);
         });

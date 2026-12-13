@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { currentMedications, vitalsFromItems } from "../src/panels.js";
+import { cardioStudies, currentMedications, vitalsFromItems } from "../src/panels.js";
 import type { DashItem } from "../src/dashboard.js";
 
 const item = (date: string, doc: number, section: string, quote: string, drug: string | null = null, dose: string | null = null): DashItem =>
@@ -72,5 +72,32 @@ describe("current drug scheme", () => {
   });
   it("is empty without a medication list", () => {
     expect(currentMedications([item("2026-01-01", 1, "finding", "x")])).toEqual({ as_of: null, doc: null, current: [], earlier: [] });
+  });
+});
+
+describe("heart examinations: ECG, echo, Holter", () => {
+  it("sorts the lines into ECG / Holter / ABPM / echo per document, newest first, and leaves out copied text", () => {
+    const e = cardioStudies([
+      item("2022-05-19", 1, "finding", "EKG: FiS, AS irreg., osa doleva -18 °, QRS 96 ms"),
+      item("2022-05-19", 1, "finding", "Poruchy kinetiky: 0 EFLK 30 %, MAPSE septálně 4 mm"),
+      item("2022-05-19", 1, "conclusion", "Není perikardiální výpotek."),
+      item("2024-01-26", 2, "finding", "ABPM: Přes den - průměr 109/74"),
+      item("2024-01-26", 2, "finding", "Z: Přes den ideální hodnoty TK"),
+      item("2024-01-26", 2, "finding", "Průměrná srdeční frekvence(TF) byla 88/min"),
+      item("2024-01-26", 2, "finding", "Jinak bez ektopie a bez dysrytmie."),
+      item("2024-01-26", 2, "conclusion", "Není perikardiální výpotek."),
+      item("2024-01-26", 2, "recommendation", "kontrola + TTE za 6 měsíců, předem Holter-EKG"),
+    ]);
+    expect(e.map((x) => `${x.date} ${x.kind} ${x.lines.length}`)).toEqual([
+      "2024-01-26 holter 2", "2024-01-26 abpm 2", "2022-05-19 ecg 1", "2022-05-19 echo 2",
+    ]);
+    expect(e[3].lines.map((l) => l.text)).toContain("Není perikardiální výpotek.");
+  });
+  it("does not take a thyroidectomy (TTE) or a catheterization for an echo", () => {
+    expect(cardioStudies([
+      item("2024-05-07", 1, "finding", "Závěr: St.p TTE zbytky 0, uzliny 0"),
+      item("2022-04-25", 2, "finding", "LVG- LK je výrazně dilatovaná, remodelovaná, těžké poruchy kinetiky stěn LK"),
+      item("2023-01-01", 3, "anamnesis", "HFrEF (dg. 4/2022), EFLK 30 %"),
+    ])).toEqual([]);
   });
 });
