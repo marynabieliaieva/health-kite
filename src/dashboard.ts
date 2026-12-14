@@ -229,9 +229,14 @@ export function buildDashboardData(store: Store, patientId: number): DashboardDa
       lo: v.ref_low,
       hi: v.ref_high,
       ref: v.ref_text,
-      out: outOfRange(v.value, v.comparator, v.ref_low, v.ref_high),
+      // a mark set by hand where the document prints no norm wins; it is said so next to the value
+      out: v.flag_by_hand ?? outOfRange(v.value, v.comparator, v.ref_low, v.ref_high),
       doc: v.document_id,
       lab: v.institution,
+      ...(v.flag_by_hand ? {
+        printed: `${v.flag_by_hand === "low" ? "понижено" : "повышено"} — отмечено вручную, в документе нормы нет`,
+        printed_cs: `${v.flag_by_hand === "low" ? "snížená hodnota" : "zvýšená hodnota"} — zadáno ručně, dokument normu neuvádí`,
+      } : {}),
     });
   }
   const items: DashItem[] = store.items(patientId).map((i) => ({

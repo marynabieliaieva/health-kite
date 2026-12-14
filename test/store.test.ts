@@ -259,3 +259,19 @@ describe("colour of a health group set by hand", () => {
     expect(buildDashboardData(s, r.patientId).panels.find((p) => p.id === before.id)!.status).toBe(before.status);
   });
 });
+
+describe("lab value marked low / high by hand", () => {
+  it("colours a value without a printed norm and says it was set by hand", () => {
+    const s = openStore(":memory:");
+    const r = s.importConfirmed(lab({ rows: [{ analyte: "TSH", value_text: "0,19", unit: null, ref_text: null, flag_printed: "none" }] }));
+    const point = () => buildDashboardData(s, r.patientId).series.flatMap((x) => x.points)[0];
+    expect(point().out).toBeNull(); // no norm: nothing to compare with
+    const [v] = s.labValuesForFlag(r.patientId, "tsh");
+    expect(s.setLabFlag(r.patientId, v.id, "low")).toBe(true);
+    expect(point()).toMatchObject({ out: "low", text: "0,19" });
+    expect(point().printed).toContain("вручную");
+    expect(s.setLabFlag(r.patientId + 1, v.id, "high")).toBe(false); // another patient's value is not touched
+    s.setLabFlag(r.patientId, v.id, null);
+    expect(point().out).toBeNull();
+  });
+});

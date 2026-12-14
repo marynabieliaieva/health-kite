@@ -113,7 +113,9 @@ CREATE TABLE IF NOT EXISTS lab_values (
   ref_low        REAL,
   ref_high       REAL,
   flag           TEXT,
-  edited_by_user INTEGER NOT NULL DEFAULT 0
+  edited_by_user INTEGER NOT NULL DEFAULT 0,
+  -- out of range set by hand when the document prints no norm (the value itself is not changed)
+  flag_by_hand   TEXT CHECK (flag_by_hand IN ('low','high'))
 );
 CREATE INDEX IF NOT EXISTS lab_values_analyte ON lab_values(analyte_id);
 
@@ -259,6 +261,8 @@ export interface SeriesPoint {
   ref_low: number | null;
   ref_high: number | null;
   flag: string | null;
+  /** Out of range set by hand (the document prints no norm). */
+  flag_by_hand?: "low" | "high" | null;
   document_id: number;
 }
 
@@ -306,6 +310,7 @@ export class Store {
     this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     this.db.exec(SCHEMA);
     this.widenHistoryHidden();
+    if (!(this.db.prepare("PRAGMA table_info(lab_values)").all() as { name: string }[]).some((c) => c.name === "flag_by_hand")) this.db.exec("ALTER TABLE lab_values ADD COLUMN flag_by_hand TEXT CHECK (flag_by_hand IN ('low','high'))");
     if (!(this.db.prepare("PRAGMA table_info(med_actual)").all() as { name: string }[]).some((c) => c.name === "history_note")) this.db.exec("ALTER TABLE med_actual ADD COLUMN history_note TEXT");
     const v = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
     if (!v) this.db.prepare("INSERT INTO meta(key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
@@ -412,6 +417,21 @@ export class Store {
 
   removeOwnComplaint(patientId: number, id: number): boolean {
     return this.db.prepare("DELETE FROM patient_complaints WHERE patient_id = ? AND id = ?").run(patientId, id).changes > 0;
+  }
+
+  /** Mark one lab value of the patient as low / high by hand (null removes the mark). False when there is no such value. */
+  setLabFlag(patientId: number, valueId: number, flag: "low" | "high" | null): boolean {
+    const r = this.db.prepare("UPDATE lab_values SET flag_by_hand = ? WHERE id = ? AND document_id IN (SELECT id FROM documents WHERE patient_id = ?)").run(flag, valueId, patientId);
+    return Number(r.changes) > 0;
+  }
+
+  /** Lab values of the patient with a mark set by hand, or (with a text) the values whose analyte name contains it. */
+  labValuesForFlag(patientId: number, text?: string): { id: number; doc_date: string; analyte: string; value_text: string; unit: string | null; ref_text: string | null; flag_by_hand: string | null }[] {
+    const rows = this.db.prepare(
+      `SELECT v.id, d.doc_date, v.analyte, v.value_text, v.unit, v.ref_text, v.flag_by_hand FROM lab_values v JOIN documents d ON d.id = v.document_id
+       WHERE d.patient_id = ? ORDER BY d.doc_date, v.id`).all(patientId) as { id: number; doc_date: string; analyte: string; value_text: string; unit: string | null; ref_text: string | null; flag_by_hand: string | null }[];
+    const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    return text ? rows.filter((r) => fold(r.analyte).includes(fold(text))) : rows.filter((r) => r.flag_by_hand);
   }
 
   /** How the patient really takes drugs, set by hand. */
@@ -681,7 +701,7 @@ export class Store {
     return this.db
       .prepare(
         `SELECT d.doc_date, v.analyte, v.analyte_id, v.value, v.value_text, v.comparator, v.unit, v.unit_norm,
-                v.ref_text, v.ref_low, v.ref_high, v.flag, d.id AS document_id, d.institution
+                v.ref_text, v.ref_low, v.ref_high, v.flag, v.flag_by_hand, d.id AS document_id, d.institution
          FROM lab_values v JOIN documents d ON d.id = v.document_id
          WHERE d.patient_id = ? ORDER BY d.doc_date, d.id, v.id`,
       )

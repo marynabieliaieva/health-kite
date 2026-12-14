@@ -103,7 +103,8 @@ describe("site build", () => {
     expect(readdirSync(out).sort()).toEqual(["index.html", "p", "robots.txt"]);
 
     const page = readFileSync(join(out, "p", "2222", "index.html"), "utf8");
-    expect(page).not.toMatch(/HbA1c|Pacientka|1960/);
+    // the ciphertext is random base64 and may contain "1960" by chance: look only at the plain part of the page
+    expect(page.replace(/"(?:iv|ct|salt)":"[^"]*"/g, "")).not.toMatch(/HbA1c|Pacientka|1960/);
     const html = await browserDecrypt(envelopeOf(page), pw);
     expect(html).toContain("B_HbA1c");
     expect(html).not.toMatch(/Pacientka|1960/); // the overview itself is anonymous too

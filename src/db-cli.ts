@@ -17,6 +17,7 @@ const USAGE = `Команды (npm run db -- ...):
   import-auto <out/документ.json ...> [...]                            предпросмотр: добавить только прошедшее все автопроверки, без проверки человеком
   patients                                                            список пациентов
   profile    [--sex female|male] [--insurance 1234]                   пол и 4 последние цифры страховки (в сводке вместо имени)
+  flag       [find <показатель> | <№ значения> low|high | <№ значения> --remove]   отметить анализ пониженным/повышенным вручную, когда в документе нет нормы
   hide       [anamnesis|diagnosis|complaint <текст>] [--remove]          скрыть из блока «Анамнез»/«Диагнозы»/«Жалобы» строки с этим текстом (документ не меняется)
   daily      [<препарат>] [--from ДД.ММ.ГГГГ] [--remove]                   препарат каждый день с даты (записи «obden» позже не показываются у графиков)
   height     [<см>] [--from 2025|ГГГГ-ММ-ДД] [--remove] [--clear]    рост по периодам (вместо напечатанного; по нему ИМТ)
@@ -237,6 +238,21 @@ async function main(): Promise<void> {
         const all = store.actualIntake(pid);
         if (!all.length) console.log(`Пациент ${pid}: реальный приём не отмечен — показывается схема из документов`);
         else for (const a of all) console.log(`  ${a.drug}: ${a.not_taking ? "не принимает" : a.dose ?? "принимает (доза не указана)"}${a.note ? ` — ${a.note}` : ""}${a.history_note ? ` [история: ${a.history_note}]` : ""}`);
+        break;
+      }
+      case "flag": {
+        // npm run db -- flag find TSH   |   flag 78 low   |   flag 78 --remove   |   flag (list)
+        const pid = patientId(store);
+        const show = (rows: ReturnType<Store["labValuesForFlag"]>) => rows.forEach((r) => console.log(`  № ${r.id}  ${r.doc_date}  ${r.analyte} = ${r.value_text}${r.unit ? " " + r.unit : ""}${r.ref_text ? ` (норма ${r.ref_text})` : " (нормы нет)"}${r.flag_by_hand ? ` — вручную: ${r.flag_by_hand === "low" ? "понижено" : "повышено"}` : ""}`));
+        if (rest[0] === "find") { show(store.labValuesForFlag(pid, rest.slice(1).join(" "))); break; }
+        if (rest[0] !== undefined) {
+          const id = Number(rest[0]);
+          const f = flags.remove !== undefined ? null : rest[1];
+          if (f !== null && f !== "low" && f !== "high") throw new ImportError("flag <№ значения> low|high   или   flag <№ значения> --remove");
+          if (!store.setLabFlag(pid, id, f)) throw new ImportError(`Значения № ${rest[0]} у этого пациента нет — найдите: npm run db -- flag find <показатель>`);
+        }
+        const all = store.labValuesForFlag(pid);
+        if (all.length) { console.log("Отмечено вручную:"); show(all); } else console.log("Отметок вручную нет");
         break;
       }
       case "hide": {
