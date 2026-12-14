@@ -18,7 +18,7 @@ function filled() {
 const lab = (key: string, date: string) => ({ kind: "lab" as const, series_key: key, date, doc: null, quote: null });
 const item = (doc: number, quote: string) => ({ kind: "item" as const, series_key: null, date: null, doc, quote });
 const finding = (o: Partial<RawReview["findings"][number]>): RawReview["findings"][number] => ({
-  kind: "trend", severity: "attention", title: "t", explanation: "", evidence: [], question_for_doctor: null, ...o,
+  kind: "trend", severity: "attention", title: "t", explanation: "", evidence: [], question_for_doctor: null, group: null, rec_type: null, ...o,
 });
 
 describe("review input", () => {
@@ -108,5 +108,15 @@ describe("review storage and page", () => {
 
     s.importConfirmed({ patient_name: "Іваненко Марія Петрівна", sample_date: "01.06.2026", rows: [{ analyte: "Глюкоза", value_text: "6,2", unit: "ммоль/л", ref_text: "3,3 - 5,5" }] });
     expect(buildReviewInput(s, 1).hash).not.toBe(review.data_hash); // → shown as stale
+  });
+});
+
+describe("review sections", () => {
+  it("keeps the section of a finding; the kind of recommendation only for recommendations", async () => {
+    const { verifyReview } = await import("../src/review.js");
+    const input = { birth_year: null, today: "2026-12-14", series: [], medications: [], documents: [{ doc: 1, date: "2026-11-10", type: "imaging_report", who: "RTG", items: [{ section: "conclusion", quote: "ložiskové změny? - více ev. CT", icd10: null, drug: null, dose: null }] }] };
+    const f = (group: any, rec_type: any) => ({ kind: "follow_up" as const, severity: "attention" as const, title: "КТ", explanation: "", question_for_doctor: null, group, rec_type, evidence: [{ kind: "item" as const, series_key: null, date: null, doc: 1, quote: "ložiskové změny? - více ev. CT" }] });
+    const r = verifyReview({ summary: "", data_gaps: [], findings: [f("recommendation", "exam"), f("priority", "exam")] }, input, "h");
+    expect(r.findings.map((x) => [x.group, x.rec_type])).toEqual([["recommendation", "exam"], ["priority", null]]);
   });
 });

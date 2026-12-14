@@ -130,6 +130,14 @@ const FindingSchema = z.object({
     .describe("2-4 sentences in simple Russian. Only facts from the cited records; any general medical knowledge must be marked as 'в целом' / 'обычно'. No diagnosis, no treatment or dose advice."),
   evidence: z.array(EvidenceSchema).describe("Every record the finding relies on. At least one."),
   question_for_doctor: z.string().nullable().describe("A question the patient could ask their doctor, in Russian"),
+  group: z
+    .enum(["priority", "risk", "recommendation", "other"])
+    .nullable()
+    .describe("Section of the review: priority = what to look at first; risk = a risk the records point to; recommendation = an additional test, examination, procedure or specialist visit to discuss with the doctor; other = the rest"),
+  rec_type: z
+    .enum(["lab", "exam", "procedure", "referral"])
+    .nullable()
+    .describe("For group=recommendation: lab = a lab test; exam = an imaging/functional examination; procedure = a procedure; referral = a visit to a specialist. Null otherwise"),
 });
 
 const ReviewSchema = z.object({
@@ -151,7 +159,9 @@ Rules:
 - Write in simple, calm Russian without jargon; explain any medical term in plain words.
 - Prefer few, meaningful findings over many trivial ones. If the data is too thin for a conclusion, say so in data_gaps.
 - medications[].related pairs a drug with the analytes it usually affects, by date (values before the first prescription vs after). Only the prescription date is known, not when intake really started or stopped — say so, and never claim the drug caused a change.
-- severity: discuss_soon only for a value far outside its range or a clear worsening trend; otherwise attention or info.`;
+- severity: discuss_soon only for a value far outside its range or a clear worsening trend; otherwise attention or info.
+- Put every finding in a group: priority (what to look at first), risk (risks the records point to), recommendation (an additional lab test, examination, procedure or specialist visit worth discussing with the doctor — set rec_type), other.
+- Recommendations are suggestions to discuss with the doctor, grounded in the cited records (a doctor's own unfulfilled recommendation, a value out of range, a finding with no follow-up); never a drug or a dose.`;
 
 export function createClaudeReviewer(client = new Anthropic()): Reviewer {
   return async (input) => {
@@ -187,6 +197,9 @@ export interface VerifiedFinding {
   evidence: { kind: "lab" | "item"; label: string; doc: number; date: string }[];
   checks: Check[];
   status: FindingStatus;
+  /** Section of the review (older reviews have none). */
+  group?: "priority" | "risk" | "recommendation" | "other" | null;
+  rec_type?: "lab" | "exam" | "procedure" | "referral" | null;
 }
 
 export interface VerifiedReview {
@@ -291,7 +304,10 @@ export function verifyReview(raw: RawReview, input: ReviewInput, dataHash: strin
       }
     }
     const status: FindingStatus = evidence.length === 0 ? "rejected" : checks.some((c) => c.level === "warn") ? "check" : "verified";
-    return { kind: f.kind, severity: f.severity, title: f.title, explanation: f.explanation, question_for_doctor: f.question_for_doctor, evidence, checks, status };
+    return {
+      kind: f.kind, severity: f.severity, title: f.title, explanation: f.explanation, question_for_doctor: f.question_for_doctor, evidence, checks, status,
+      group: f.group ?? null, rec_type: f.group === "recommendation" ? (f.rec_type ?? null) : null,
+    };
   });
 
   // The summary cites nothing, so its numbers must exist somewhere in the data.

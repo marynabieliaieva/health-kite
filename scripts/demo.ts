@@ -109,6 +109,8 @@ const review = verifyReview(
           { kind: "item", series_key: null, date: null, doc: endo, quote: "Левотироксин 25 мкг вранці натще" },
         ],
         question_for_doctor: "ТТГ выше нормы на фоне левотироксина 25 мкг — нужно ли что-то менять или пересдать?",
+        group: null,
+        rec_type: null,
       },
       {
         kind: "trend", severity: "attention",
@@ -120,6 +122,8 @@ const review = verifyReview(
           { kind: "item", series_key: null, date: null, doc: endo, quote: "Порушення глікемії натще" },
         ],
         question_for_doctor: "Стоит ли сдать гликированный гемоглобин (HbA1c)?",
+        group: null,
+        rec_type: null,
       },
       {
         kind: "follow_up", severity: "info",
@@ -130,6 +134,8 @@ const review = verifyReview(
           { kind: "lab", series_key: key("ТТГ"), date: "2026-11-12", doc: null, quote: null },
         ],
         question_for_doctor: null,
+        group: null,
+        rec_type: null,
       },
       {
         kind: "trend", severity: "info",
@@ -137,6 +143,8 @@ const review = verifyReview(
         explanation: "Ферритин опускался до 7 нг/мл, к 2026 году вернулся в норму.", // 7 is not in the data → flagged
         evidence: [{ kind: "lab", series_key: key("Феритин"), date: "2025-04-22", doc: null, quote: null }],
         question_for_doctor: null,
+        group: null,
+        rec_type: null,
       },
       {
         kind: "out_of_range", severity: "discuss_soon",
@@ -144,6 +152,8 @@ const review = verifyReview(
         explanation: "Витамин D 8 нг/мл.",
         evidence: [{ kind: "lab", series_key: "vitd|ng/ml", date: "2026-11-12", doc: null, quote: null }],
         question_for_doctor: null,
+        group: null,
+        rec_type: null,
       },
     ],
     data_gaps: ["Нет гликированного гемоглобина (HbA1c), чтобы оценить уровень сахара за последние месяцы."],
