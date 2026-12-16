@@ -4,7 +4,7 @@
 import type { DashItem, DashPoint, DashSeries } from "./dashboard.js";
 import type { ActualIntake, ItemRow } from "./store.js";
 import { PAUSE_RE } from "./medications.js";
-import { fullDate as fullDateOf } from "./procedures.js";
+import { anyDate, fullDate as fullDateOf } from "./procedures.js";
 
 export interface PanelDef {
   id: string;
@@ -272,7 +272,14 @@ export function sameStatement(shown: Set<string>, next: Set<string>): boolean {
  * its latest appearance. With `firstOnly` it is kept at its FIRST appearance (the doctor and date who wrote it
  * first); a later one that is the same text, or only the same text continued ("… s.r." / "… NNH 10/22"), counts as a repeat.
  */
-/** `loose`: a statement that only continues an earlier one, or shares most of its words, is a repeat even when it adds words. */
+/**
+ * `loose`: a statement that only continues an earlier one, or shares most of its words, is a repeat — unless it brings
+ * DETAILS_WORDS or more words that none of those earlier statements has ("Jaterní leze dle dok" → "… zde bez patologie v JT
+ * a bez nálezu specifické hepatopatie"): then it is shown too, as the later, fuller record.
+ */
+/** New words that make a later, similar statement worth showing (see historyGroups `loose`). */
+const DETAILS_WORDS = 6;
+
 export function historyGroups(rows: ItemRow[], section: string, ru: Record<string, string>, firstOnly = false, loose = false): HistoryGroup[] {
   const norm = (q: string) => q.toLowerCase().replace(/[\s.,;:]+/g, " ").trim();
   const groups = new Map<string, HistoryGroup>();
@@ -297,7 +304,12 @@ export function historyGroups(rows: ItemRow[], section: string, ru: Record<strin
     const words = statementWords(r.quote);
     // loose: different ICD-10 codes printed on both are different diagnoses, however alike the words
     const icd = r.icd10 ? r.icd10.toUpperCase().replace(/\s+/g, "") : null;
-    if (kept.some((k) => !(loose && k.icd && icd && k.icd !== icd) && (same(k, n, words) || (loose ? similar(k.words, words) : sameStatement(k.words, words))))) continue;
+    const matched = kept.filter((k) => !(loose && k.icd && icd && k.icd !== icd) && (same(k, n, words) || (loose ? similar(k.words, words) : sameStatement(k.words, words))));
+    if (matched.length) {
+      if (!loose || matched.some((k) => k.n === n)) continue;
+      const known = new Set(matched.flatMap((k) => [...k.words]));
+      if ([...words].filter((w) => !known.has(w)).length < DETAILS_WORDS) continue;
+    }
     kept.push({ n, words, icd });
     let g = groups.get(key);
     if (!g) {
@@ -316,9 +328,12 @@ export function historyGroups(rows: ItemRow[], section: string, ru: Record<strin
  * - drug lists ("FA: Furon, Xarelto, …", "Farmaka: …", "Glucophage 750mg XR 0-0-1") — the drugs have their own sections;
  * - a result still to come ("Byl vyšetřen na urologii, zprávu přinese.", "Byla na denzitometrii, výsledek zatím neví.");
  * - only the name of a treating doctor ("Ambulantní urolog: dr.Stolz").
+ * A drug line that says the patient does NOT take a drug, stopped it or does not tolerate it ("Prestarium 5 mg nyní
+ * nebere (…1-0-0)") is history, not a drug list: it stays.
  */
 export function anamnesisNoise(q: string): boolean {
   const t = q.trim();
+  if (/\bnebere\b|neužív|neuživ|přestal\w*\s+(?:brát|užívat)|vysadil|nesnáš|nesnes|netoleru|не\s+принима|отмен/i.test(t)) return false;
   if (/^(?:FA|Farmaka|Farmakologická anamnéza|Medikace|Léky|Chronická medikace|Trvalá medikace|Лекарства|Препараты)\s*:/i.test(t)) return true;
   // one drug with its dose and scheme: "Letrox 100ug 1-0-0 dlouhodobě stabilní dávka"
   if (t.length < 90 && /^\p{L}[\p{L}\-]+\s+\d/u.test(t) && /\d\s*(?:mg|ug|µg|mcg|g|ml|IU|j)\b/i.test(t) && /\b\d+(?:[.,]\d+)?\s*-\s*\d+(?:[.,]\d+)?\s*-\s*\d+/.test(t)) return true;
@@ -779,5 +794,71 @@ export function ultrasoundStudies(items: DashItem[], ru: Record<string, string> 
   }
   const order = USG_ORGANS.map(([o]) => o);
   for (const e of list) e.organs.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  return list.filter((e) => e.lines.length).sort((a, b) => b.date.localeCompare(a.date) || b.doc - a.doc);
+}
+
+// ---------- X-ray, CT, MRI, densitometry, scintigraphy (every imaging study except ultrasound and the heart) ----------
+
+export type ImagingKind = "xray" | "ct" | "mri" | "dxa" | "nuclear" | "other";
+/** `date`: ISO, or "yyyy-mm" / "yyyy" when a quoting doctor writes only that ("Rtg LSp (6/25)"). */
+export interface ImagingEntry { date: string; doc: number; kind: ImagingKind; /** The study as printed ("RTG - Hrudník - PA/AP projekce", "Rtg LSp (6/25)"). */ study: string | null; lines: CardioLine[] }
+
+/** More specific first: "DXA - denzitometrie" is not an X-ray; "Plíce ZP" (zadopřední projekce) is a chest X-ray. */
+const IMAGING_KINDS: [ImagingKind, RegExp][] = [
+  ["dxa", /\bDXA\b|\bDEXA\b|denzitometr|osteodenzit/i],
+  ["nuclear", /scintigraf|\bPET\b|\bSPECT\b/i],
+  ["ct", /\bCT\b|\bHRCT\b|\bCTA\b|výpočetní\s+tomograf/i],
+  ["mri", /\bMR\b|\bMRI\b|magnetick\w*\s+rezonan/i],
+  ["xray", /\bRTG\b|\bRtg\b|rentgen|skiagra|\bZP\b|\bPA\/AP\b|\bsnímek\b/i],
+];
+const imagingKind = (s: string): ImagingKind | null => IMAGING_KINDS.find(([, re]) => re.test(s))?.[0] ?? null;
+/** A line of a doctor's report that quotes a study: "Rtg LSp (6/25): Sinskolioza…", "DXA (1/25): Prokazujeme…". */
+const IMAGING_LINE_RE = /^\s*((?:RTG|Rtg|rtg|CT|HRCT|MR|MRI|DXA|DEXA|[Dd]enzitometrie|[Ss]cintigrafie)\b[^:]{0,40}):\s*\S/;
+/** Not an imaging report of this block: ultrasound (its own block), endoscopy (procedures), the heart (its own block). */
+const NOT_IMAGING_STUDY_RE = /kolosk|gastrosk|endosk|echokard|\bEKG\b|holter/i;
+
+/**
+ * Imaging studies other than ultrasound: a whole imaging report (RTG, CT, MR, DXA, scintigraphy — its findings and
+ * conclusion), and a line of another doctor's report that quotes one ("Rtg LSp (6/25): …") — one entry per quoted study,
+ * dated by what it writes, and left out when it only quotes a report that is itself in the documents (the same kind
+ * and month). Newest first; a line copied unchanged from an older document is left out.
+ */
+export function imagingStudies(items: DashItem[], ru: Record<string, string> = {}): ImagingEntry[] {
+  const entries = new Map<string, ImagingEntry & { quoted: boolean }>();
+  for (const i of items) {
+    if (i.section !== "finding" && i.section !== "conclusion") continue;
+    const q = i.quote;
+    let kind: ImagingKind | null = null, study: string | null = null, date = i.date, quoted = false;
+    if (i.docType === "imaging_report") {
+      const who = i.who ?? "";
+      if (NOT_IMAGING_STUDY_RE.test(who) || (USG_START_RE.test(who) && !imagingKind(who))) continue;
+      kind = imagingKind(who) ?? "other";
+      study = i.who;
+    } else {
+      const m = IMAGING_LINE_RE.exec(q);
+      if (!m) continue;
+      kind = imagingKind(m[1]);
+      study = m[1].trim();
+      date = anyDate(study, i.date) ?? i.date;
+      quoted = true;
+    }
+    if (!kind) continue;
+    const key = quoted ? `${i.doc}|${kind}|${study}` : `${i.doc}|${kind}`;
+    const e = entries.get(key) ?? { date, doc: i.doc, kind, study, lines: [], quoted };
+    e.lines.push({ text: q, ru: ru[q] ?? null });
+    entries.set(key, e);
+  }
+  const reports = [...entries.values()].filter((e) => !e.quoted);
+  const list = [...entries.values()].filter((e) => !e.quoted || !reports.some((r) => r.kind === e.kind && r.date.slice(0, 7) === e.date.slice(0, 7)))
+    .map(({ quoted, ...e }) => { void quoted; return e; });
+  const seen = new Map<string, number>();
+  for (const e of [...list].sort((a, b) => a.date.localeCompare(b.date) || a.doc - b.doc)) {
+    e.lines = e.lines.filter((l) => {
+      const k = l.text.toLowerCase().replace(/\s+/g, " ").trim();
+      const f = seen.get(k);
+      if (f === undefined) seen.set(k, e.doc);
+      return f === undefined || f === e.doc;
+    });
+  }
   return list.filter((e) => e.lines.length).sort((a, b) => b.date.localeCompare(a.date) || b.doc - a.doc);
 }

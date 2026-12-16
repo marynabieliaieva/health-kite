@@ -1,0 +1,93 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "health-kite-preview",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "app",
+        "--",
+        "--port",
+        "4175"
+      ],
+      "port": 4175
+    },
+    {
+      "name": "health-kite-4186",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "app",
+        "--",
+        "--results",
+        "out/4186",
+        "--db",
+        "data/4186/health-kite.db",
+        "--port",
+        "4176"
+      ],
+      "port": 4176
+    },
+    {
+      "name": "health-kite-patients",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "app",
+        "--",
+        "--patients",
+        "data/patients.json",
+        "--port",
+        "4177",
+        "--no-open"
+      ],
+      "port": 4177
+    },
+    {
+      "name": "health-kite-patients-check",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "app",
+        "--",
+        "--patients",
+        "data/patients.json",
+        "--port",
+        "4178",
+        "--no-open"
+      ],
+      "port": 4178
+    },
+    {
+      "name": "health-kite-verify",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "app",
+        "--",
+        "--patients",
+        "data/patients.json",
+        "--port",
+        "4180",
+        "--no-open"
+      ],
+      "port": 4180
+    },
+    {
+      "name": "health-kite-4401-gastro",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "app",
+        "--",
+        "--patients",
+        "data/patients.json",
+        "--port",
+        "4181",
+        "--no-open"
+      ],
+      "port": 4181
+    }
+  ]
+}

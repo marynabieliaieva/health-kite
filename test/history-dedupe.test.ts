@@ -68,7 +68,7 @@ describe("anamnesis without drug lists, pending reports and doctor contacts", ()
   });
   it("keeps the history itself", () => {
     for (const q of ["Odeslán PL (MUDr Šonka) k nefrologickému vyšetření pro sníženou funkci ledvin (v 5/22 S-kreat. 141, 145)", "Alergie:neg.",
-      "Byla upravena medikace kardiologem (vysazena diuretika)", "Lyricu tolerovala do dávky 2x150mg, zdálo se, že přináší částečný efekt", "Prestarium 5 mg nyní nebere",
+      "Byla upravena medikace kardiologem (vysazena diuretika)", "Lyricu tolerovala do dávky 2x150mg, zdálo se, že přináší částečný efekt", "Prestarium 5 mg nyní nebere", "Prestarium 5 mg nyní nebere (ale v poslední prop. zprávě z Bulovky uvedeno 5 mg 1-0-0)",
       "OA: onemocnění srdce, CHRI,", "Chron. FIS, stp. opak KV"])
       expect(anamnesisNoise(q), q).toBe(false);
   });
@@ -88,6 +88,19 @@ describe("diagnoses as one list", () => {
       r("2023-01-01", "Diabetes mellitus 2. typu na PAD s komplikacemi", "dr D", "E11.4"),
     ], "diagnosis", {});
     expect(list.map((e) => e.date)).toEqual(["2025-01-01", "2024-05-06", "2023-01-01"]);
+  });
+});
+
+describe("a later similar diagnosis that adds details", () => {
+  it("is shown too: the doctor's finding and new measurements are not lost", () => {
+    const list = historyList([
+      row("2024-11-20", "Jaterní leze dle dok k vyšetření", "dr G"),
+      row("2025-01-07", "Jaterní leze dle dok k vyšetření, zde bez patologie v JT a bez nálezu specifické hepatopatie", "dr G"),
+      row("2024-05-06", "Dilat. kardiomyopatie vs toxonutriční (alkohol)", "dr K"),
+      row("2026-03-19", "Dilat. kardiomyopatie vs toxonutriční (alkohol), SKG (2022, FNB) - snad bez PCI, EF LK 30-40...45-50%, t.č. KP komp.", "dr K"),
+      row("2026-09-29", "Dilat. kardiomyopatie vs toxonutriční (alkohol), SKG (2022, FNB) - snad bez PCI, EF LK 30-40...45-50%, t.č. KP komp.", "dr K"),
+    ], "diagnosis", {});
+    expect(list.map((e) => e.date)).toEqual(["2026-03-19", "2025-01-07", "2024-11-20", "2024-05-06"]);
   });
 });
 

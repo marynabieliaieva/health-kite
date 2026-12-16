@@ -32,6 +32,7 @@ const ICD10: Record<string, { ru: string; cs: string }> = {
   "N30.0": { ru: "Острый цистит", cs: "Akutní cystitida" },
   "N43.0": { ru: "Гидроцеле осумкованное", cs: "Opouzdřená hydrokéla" },
   "N97.8": { ru: "Женское бесплодие другого происхождения", cs: "Ženská neplodnost jiného původu" },
+  "R42": { ru: "Головокружение и нарушение устойчивости", cs: "Závrať a vrávorání" },
   "Z01.7": { ru: "Лабораторное обследование", cs: "Laboratorní vyšetření" },
   "Z25.1": { ru: "Необходимость иммунизации против гриппа", cs: "Potřeba imunizace proti chřipce" },
   "Z96.1": { ru: "Наличие интраокулярной линзы (искусственный хрусталик)", cs: "Přítomnost nitroočních čočkových implantátů" },
