@@ -17,6 +17,7 @@ import type { ResearchResult } from "./research.js";
 import { ImportError, openStore, parseDocDate, type Store } from "./store.js";
 import { randomBytes } from "node:crypto";
 import { checkPassword, isPasswordHash } from "./password.js";
+import { petLabs, petMedia, petPage, sendMedia } from "./pet.js";
 
 export interface AppOptions {
   /** Folder with one sub-folder per recognized document (<doc>.json + <doc>.html), as written by `npm run read`. */
@@ -29,6 +30,10 @@ export interface AppOptions {
   base?: string;
   /** The pages are behind a password: show a "Выйти" link. */
   locked?: boolean;
+  /** A pet: its own page (lab table and the owner's photos and videos) instead of the overview. */
+  kind?: "cat";
+  /** Folder with the pet's photos and videos ("рвота_08_12_2026.jpg", "приступ кашля.mp4", "корм.jpg"). */
+  media?: string;
 }
 
 interface DocEntry {
@@ -492,6 +497,28 @@ export function appHandler(opts: AppOptions): Handler {
         return json(res, 200, { ok: errors.length === 0, message });
       }
 
+      if (req.method === "GET" && path.startsWith("/media/") && opts.kind) {
+        if (sendMedia(opts.media, decodeURIComponent(path.slice("/media/".length)), req, res)) return;
+        return send(res, 404, "Файл не найден");
+      }
+
+      // A pet's page: lab table and the owner's photos and videos.
+      if (req.method === "GET" && (path === "/" || path === "/dashboard") && opts.kind) {
+        const waiting = docs.filter((d) => !state.done[d.id] && state.rework?.[d.id]?.status !== "queued").length;
+        const store = openStore(opts.dbPath);
+        try {
+          const pt = store.listPatients()[0];
+          const labs = pt ? petLabs(store, pt.id) : { dates: [], rows: [] };
+          const age = pt ? ageOn(pt.birth_date, new Date().toISOString().slice(0, 10)) : null;
+          const nav = `<nav style="padding:10px 24px;font:14px system-ui,sans-serif">${B ? '<a href="/">← Все пациенты</a> · ' : ""}<a href="${B}/documents">Проверка документов${
+            waiting ? ` <span style="background:#fbb315;color:#0b0b0b;border-radius:999px;padding:0 8px;font-weight:600">ждут: ${waiting}</span>` : " · всё проверено"
+          } →</a>${opts.locked ? ` · <a href="${B}/logout">Выйти</a>` : ""}</nav>`;
+          return send(res, 200, petPage({ who: `Кот${age === null ? "" : `, ${yearsWord(age)}`}`, labs, media: petMedia(opts.media), base: B, nav }));
+        } finally {
+          store.close();
+        }
+      }
+
       // The overview is the start page; the documents to check are one click away.
       if (req.method === "GET" && (path === "/" || path === "/dashboard")) {
         const waiting = docs.filter((d) => !state.done[d.id] && state.rework?.[d.id]?.status !== "queued").length;
@@ -542,6 +569,10 @@ export interface PatientEntry {
   state?: string;
   /** Hash of the password for this patient's pages (set with `npm run password -- <номер>`). */
   password?: string;
+  /** "cat": a pet with its own page; see AppOptions.kind. */
+  kind?: "cat";
+  /** The pet's photos and videos folder. */
+  media?: string;
 }
 
 export function loadPatients(file: string): PatientEntry[] {
@@ -555,7 +586,11 @@ export function loadPatients(file: string): PatientEntry[] {
     seen.add(number);
     if (typeof p.results !== "string" || typeof p.db !== "string") throw new Error(`${file}: у пациента ${number} нужны "results" и "db"`);
     if (p.password !== undefined && !isPasswordHash(p.password)) throw new Error(`${file}: у пациента ${number} пароль повреждён — задайте заново: npm run password -- ${number}`);
-    return { number, results: p.results, db: p.db, state: typeof p.state === "string" ? p.state : undefined, password: p.password };
+    if (p.kind !== undefined && p.kind !== "cat") throw new Error(`${file}: у пациента ${number} "kind" может быть только "cat"`);
+    return {
+      number, results: p.results, db: p.db, state: typeof p.state === "string" ? p.state : undefined, password: p.password,
+      kind: p.kind, media: typeof p.media === "string" ? p.media : undefined,
+    };
   });
 }
 
@@ -581,7 +616,7 @@ export function patientCard(p: PatientEntry): PatientCard {
   const state = loadState(statePathOf(p));
   const waiting = docs.filter((d) => !state.done[d.id] && state.rework?.[d.id]?.status !== "queued").length;
   const rework = docs.filter((d) => !state.done[d.id] && state.rework?.[d.id]?.status === "queued").length;
-  let who = "Пациент(ка)", documents = 0, from: string | null = null, to: string | null = null, lastVisit: string | null = null;
+  let who = p.kind === "cat" ? "Кот" : "Пациент(ка)", documents = 0, from: string | null = null, to: string | null = null, lastVisit: string | null = null;
   if (existsSync(p.db)) {
     const store = openStore(p.db);
     try {
@@ -589,7 +624,7 @@ export function patientCard(p: PatientEntry): PatientCard {
       if (pt) {
         const prof = store.getProfile(pt.id);
         const age = ageOn(pt.birth_date, new Date().toISOString().slice(0, 10));
-        who = (prof.sex === "female" ? "Пациентка" : prof.sex === "male" ? "Пациент" : "Пациент(ка)") + (age === null ? "" : `, ${yearsWord(age)}`);
+        who = (p.kind === "cat" ? "Кот" : prof.sex === "female" ? "Пациентка" : prof.sex === "male" ? "Пациент" : "Пациент(ка)") + (age === null ? "" : `, ${yearsWord(age)}`);
         const list = store.listDocuments(pt.id);
         documents = list.length;
         const dates = list.map((d) => d.doc_date).filter(Boolean).sort();
@@ -715,7 +750,7 @@ export function createMultiApp(patients: PatientEntry[]): http.Server {
   const handlers = new Map(
     patients.map((p) => [
       p.number,
-      appHandler({ resultsDir: p.results, dbPath: p.db, statePath: statePathOf(p), base: `/p/${p.number}`, locked: !!p.password }),
+      appHandler({ resultsDir: p.results, dbPath: p.db, statePath: statePathOf(p), base: `/p/${p.number}`, locked: !!p.password, kind: p.kind, media: p.media }),
     ]),
   );
   // Logged-in browsers: random token → patient number. Kept in memory only: a restart asks for the password again.
