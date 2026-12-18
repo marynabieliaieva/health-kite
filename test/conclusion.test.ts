@@ -151,3 +151,27 @@ describe("OCR confusions", () => {
     expect(foldCode("I11.9")).not.toBe(foldCode("I17.9"));
   });
 });
+
+describe("crop of a half-read short quote", () => {
+  // OCR read "Trias bpn" as "nas bpn": only one word of two is found.
+  const line = (text: string, line: number, y: number): TextToken[] =>
+    text.split(/\s+/).map((t, i) => ({ text: t, page: 1, line, confidence: 90, bbox: { x0: i * 60, y0: y, x1: i * 60 + 50, y1: y + 15 } }));
+  const page = [...line("Preventivní prohlídka - krve.", 1, 100), ...line("nas bpn", 2, 150), ...line("Hem: v normě", 3, 200), ...line("jinak bpn", 4, 400)];
+
+  it("shows the line between its located neighbours, still for review", () => {
+    const { items } = verifyConclusion(
+      [ex([item({ section: "anamnesis", quote: "Preventivní prohlídka - krve." }), item({ section: "finding", quote: "Trias bpn" }), item({ section: "conclusion", quote: "Hem: v normě" })])],
+      { source: "ocr", tokens: page },
+    );
+    expect(items[1].box).toMatchObject({ y0: 150, y1: 165 });
+    expect(items[1].status).toBe("needs_review");
+  });
+
+  it("shows nothing when the found word is not between the neighbours", () => {
+    const { items } = verifyConclusion(
+      [ex([item({ section: "anamnesis", quote: "Preventivní prohlídka - krve." }), item({ section: "conclusion", quote: "Hem: v normě" }), item({ section: "finding", quote: "Trias bpn" })])],
+      { source: "ocr", tokens: page },
+    );
+    expect(items[2].box).toBeNull();
+  });
+});

@@ -7,7 +7,7 @@ import { z } from "zod";
 import { documentContent, MODEL, type PageInput } from "./extract.js";
 import { numbersIn } from "./numbers.js";
 import { foldCode, locateByName, matchQuote, normWord, unionBox } from "./textmatch.js";
-import type { Check, ConclusionExtraction, ConclusionItem, DocType, Evidence, VerifiedItem } from "./types.js";
+import type { Bbox, Check, ConclusionExtraction, ConclusionItem, DocType, Evidence, TextToken, VerifiedItem } from "./types.js";
 
 const ItemSchema = z.object({
   section: z
@@ -105,8 +105,11 @@ export function verifyConclusion(passes: ConclusionExtraction[], evidence: Evide
     }
   });
 
-  const items = all.map(({ item, checks }): VerifiedItem => {
+  /** Words found of a half-read quote, per item: used below to place it between its neighbours. */
+  const partial: TextToken[][] = [];
+  const items = all.map(({ item, checks }, idx): VerifiedItem => {
     const m = matchQuote(item.quote, evidence.tokens);
+    partial[idx] = m.score >= 0.5 ? m.tokens.filter((t) => t.page === item.page && t.bbox) : [];
     // Not found word for word, but its own name is on exactly one line (OCR misread "SP100" as "SP400"):
     // show that line so a person can check it, instead of calling the quote invented.
     const byName = m.score < QUOTE_OK && !m.located ? locateByName(item.quote, evidence.tokens, item.page) : null;
@@ -165,6 +168,19 @@ export function verifyConclusion(passes: ConclusionExtraction[], evidence: Evide
       checks,
       status: hasError || hasWarn ? "needs_review" : "confirmed",
     };
+  });
+
+  // A half-read short quote ("Trias bpn" read as "nas bpn") gets no crop above. Its found words show its line
+  // when they stand between the previous and the next located item of the page: items come in document order.
+  const cy = (b: Bbox) => (b.y0 + b.y1) / 2;
+  items.forEach((it, i) => {
+    if (it.box || !partial[i]?.length) return;
+    const prev = items.slice(0, i).reverse().find((x) => x.box && x.page === it.page);
+    const next = items.slice(i + 1).find((x) => x.box && x.page === it.page);
+    const found = unionBox(partial[i]);
+    if (!prev || !next || !found || !(cy(found) > prev.box!.y1 && cy(found) < next.box!.y0)) return;
+    const lines = new Set(partial[i].map((t) => t.line));
+    it.box = unionBox(evidence.tokens.filter((t) => t.page === it.page && lines.has(t.line)));
   });
 
   const documentChecks: Check[] = [];

@@ -259,6 +259,14 @@ export interface PetPageOptions {
   embed?: string;
 }
 
+/** Czech words for the words owners use in file names ("рвота_ночная", "приступ кашля"); others stay as they are. */
+const CAPTION_CS: Record<string, string> = {
+  "рвота": "zvracení", "шерсть": "chlupy", "шерстью": "s chlupy", "ночная": "noční", "ночью": "v noci", "утром": "ráno", "вечером": "večer",
+  "приступ": "záchvat", "кашля": "kašle", "кашель": "kašel", "чихание": "kýchání", "корм": "krmivo", "сухой": "suché", "влажный": "vlhké",
+  "еда": "jídlo", "с": "s", "и": "a", "после": "po", "еды": "jídle", "кровь": "krev", "кровью": "s krví", "пена": "pěna", "желчь": "žluč", "трава": "tráva",
+};
+export const captionCs = (caption: string) => caption.split(" ").map((w) => CAPTION_CS[w.toLowerCase()] ?? w).join(" ");
+
 const dateHtml = (iso: string | null) => (iso ? fmt(iso) : t("дата не указана", "datum neuvedeno"));
 
 function mediaHtml(items: PetMedia[], base: string, byDate: boolean, embed?: string): string {
@@ -267,12 +275,12 @@ function mediaHtml(items: PetMedia[], base: string, byDate: boolean, embed?: str
     const src = embed
       ? `data:${TYPES[extname(m.file).toLowerCase()] ?? "application/octet-stream"};base64,${readFileSync(join(embed, m.file)).toString("base64")}`
       : `${base}/media/${encodeURIComponent(m.file)}`;
-    const img = `<img loading="lazy" src="${src}" alt="${esc(m.caption || m.file)}">`;
+    const img = `<img loading="lazy" src="${src}" alt="${esc(m.caption || m.file)}" data-cs-alt="${esc(captionCs(m.caption || m.file))}">`;
     // A data: URL cannot be opened in a new tab: on the site a click shows the photo full size in place.
     const body = m.kind === "video"
       ? `<video controls playsinline preload="metadata" src="${src}"></video>`
       : embed ? `<button type="button" class="zoom">${img}</button>` : `<a href="${src}" target="_blank" rel="noopener">${img}</a>`;
-    return `<figure>${body}${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ""}</figure>`;
+    return `<figure>${body}${m.caption ? `<figcaption>${t(m.caption, captionCs(m.caption))}</figcaption>` : ""}</figure>`;
   };
   if (!byDate) return `<div class="media">${items.map(one).join("")}</div>`;
   const days = new Map<string, PetMedia[]>();
@@ -346,7 +354,7 @@ ${body}
 export function petPage(o: PetPageOptions): string {
   const by = (s: MediaSection) => o.media.filter((m) => m.section === s);
   const exp = ` <span class="badge">${t("экспериментально", "experimentální")}</span>`;
-  return `<!DOCTYPE html><html lang="ru" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>health-kite — ${esc(o.who)}</title>
+  return `<!DOCTYPE html><html lang="ru" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title data-ru="health-kite — ${esc(o.who)}" data-cs-title="health-kite — ${esc(o.whoCs)}">health-kite — ${esc(o.who)}</title>
 <script>
   // The same choices as on the other pages: theme and language are remembered on this device.
   try { var th = localStorage.getItem("health-kite-theme"); if (th === "light" || th === "dark") document.documentElement.setAttribute("data-theme", th); } catch (e) {}
@@ -412,12 +420,12 @@ button.zoom { display: block; width: 100%; padding: 0; border: 0; background: no
   <button type="button" id="theme">${t("Тема", "Motiv")}</button>
   <span class="langsw"><button type="button" data-l="ru">Русский</button><button type="button" data-l="cs">Čeština</button></span>
 </div>
-${section("overview", "Обзор: что видно по всем данным", "Přehled: co je vidět ze všech dat", overviewHtml(o.overview), exp)}
 ${section("labs", "Анализы", "Rozbor krve", labsHtml(o.labs))}
-${section("notes", "Заключения врачей", "Zprávy veterinářů", notesHtml(o.notes ?? [], o.ru ?? {}))}
+${o.notes?.length ? section("notes", "Заключения врачей", "Zprávy veterinářů", notesHtml(o.notes, o.ru ?? {})) : ""}
 ${section("vomit", "Рвота", "Zvracení", mediaHtml(by("vomit"), o.base, true, o.embed))}
 ${section("attack", "Приступы", "Záchvaty", mediaHtml(by("attack"), o.base, true, o.embed))}
 ${section("food", "Корм", "Krmivo", mediaHtml(by("food"), o.base, false, o.embed))}
+${section("overview", "Обзор: что видно по всем данным", "Přehled: co je vidět ze všech dat", overviewHtml(o.overview), exp)}
 </main><div id="big" hidden></div><script>
 (function () {
   var html = document.documentElement;
@@ -442,6 +450,15 @@ ${section("food", "Корм", "Krmivo", mediaHtml(by("food"), o.base, false, o.e
       if (e.getAttribute("data-ru") === null) e.setAttribute("data-ru", e.textContent);
       e.textContent = l === "cs" ? e.getAttribute("data-cs") : e.getAttribute("data-ru");
     });
+    // attributes: alt of photos, aria-label of the size buttons; and the tab title
+    [["data-cs-alt", "alt"], ["data-cs-aria", "aria-label"]].forEach(function (a) {
+      document.querySelectorAll("[" + a[0] + "]").forEach(function (e) {
+        if (e.getAttribute("data-ru-" + a[1]) === null) e.setAttribute("data-ru-" + a[1], e.getAttribute(a[1]) || "");
+        e.setAttribute(a[1], l === "cs" ? e.getAttribute(a[0]) : e.getAttribute("data-ru-" + a[1]));
+      });
+    });
+    var tt = document.querySelector("title");
+    document.title = l === "cs" ? tt.getAttribute("data-cs-title") : tt.getAttribute("data-ru");
     document.querySelectorAll(".langsw button").forEach(function (b) { b.classList.toggle("on", b.dataset.l === l); b.setAttribute("aria-pressed", String(b.dataset.l === l)); });
   }
   var cur = "ru"; try { if (localStorage.getItem("health-kite-lang") === "cs") cur = "cs"; } catch (e) {}

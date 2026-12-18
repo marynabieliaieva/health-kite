@@ -507,9 +507,9 @@ export function appHandler(opts: AppOptions): Handler {
         const waiting = docs.filter((d) => !state.done[d.id] && state.rework?.[d.id]?.status !== "queued").length;
         const store = openStore(opts.dbPath);
         try {
-          const nav = `<nav style="padding:10px 110px 10px 24px;font:14px system-ui,sans-serif">${B ? '<a href="/">← Все пациенты</a> · ' : ""}<a href="${B}/documents">Проверка документов${
-            waiting ? ` <span style="background:#fbb315;color:#0b0b0b;border-radius:999px;padding:0 8px;font-weight:600">ждут: ${waiting}</span>` : " · всё проверено"
-          } →</a>${opts.locked ? ` · <a href="${B}/logout">Выйти</a>` : ""}</nav>`;
+          const nav = `<nav style="padding:10px 110px 10px 24px;font:14px system-ui,sans-serif">${B ? '<a href="/"><span data-cs="← Všichni pacienti">← Все пациенты</span></a> · ' : ""}<a href="${B}/documents"><span data-cs="Kontrola dokumentů">Проверка документов</span>${
+            waiting ? ` <span style="background:#fbb315;color:#0b0b0b;border-radius:999px;padding:0 8px;font-weight:600"><span data-cs="čeká:">ждут:</span> ${waiting}</span>` : ' <span data-cs="· vše zkontrolováno">· всё проверено</span>'
+          } →</a>${opts.locked ? ` · <a href="${B}/logout"><span data-cs="Odhlásit">Выйти</span></a>` : ""}</nav>`;
           return send(res, 200, petPageFor(store, { media: opts.media, overview: join(dirname(opts.dbPath), "overview.json"), base: B, nav }));
         } finally {
           store.close();
