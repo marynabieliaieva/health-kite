@@ -1,10 +1,12 @@
 // The page of a pet (a cat): a table of the confirmed lab values (one column per date) and sections built from
 // the owner's photos and videos — vomiting, attacks (coughing) and food. Media files are read from a folder; the
 // section and the date come from the file name: "рвота_ночная_08_12_2026.jpg", "приступ кашля.mp4", "корм.jpg".
-import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import type http from "node:http";
 import { extname, join } from "node:path";
-import type { Store } from "./store.js";
+import { ageOn, yearsWord, yearsWordCs } from "./dashboard.js";
+import { ZOOM_EARLY, ZOOM_SNIPPET } from "./site.js";
+import type { ItemRow, Store } from "./store.js";
 
 // ---------- lab table ----------
 
@@ -223,87 +225,253 @@ export function sendMedia(dir: string | undefined, name: string, req: http.Incom
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const fmt = (iso: string | null) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : "дата не указана");
+/** A static text with its Czech version: the page script swaps them by the chosen language. */
+const t = (ru: string, cs: string) => `<span data-cs="${esc(cs)}">${esc(ru)}</span>`;
+
+/** "Обзор: что видно по всем данным": written by Claude from the pet's data, kept next to its database. */
+export interface PetOverview {
+  /** ISO date the overview was written. */
+  written: string;
+  sections: { title: { ru: string; cs: string }; items: { ru: string; cs: string }[] }[];
+}
+
+export function loadOverview(path: string | undefined): PetOverview | null {
+  if (!path || !existsSync(path)) return null;
+  return JSON.parse(readFileSync(path, "utf8")) as PetOverview;
+}
 
 export interface PetPageOptions {
-  /** "Кот, 12 лет" */
+  /** "Кот Busja, 12 лет" */
   who: string;
+  whoCs: string;
   labs: PetLabs;
+  /** Vet notes: quotes of the confirmed conclusions. */
+  notes?: ItemRow[];
+  /** Russian translations of quotes (quote → text). */
+  ru?: Record<string, string>;
+  overview?: PetOverview | null;
   media: PetMedia[];
   /** URL prefix of the patient's pages ("/p/0001"). */
   base: string;
   /** Top bar with links (all patients, documents to check). */
   nav: string;
+  /** For the static site: files are put into the page as data: URLs (the page is encrypted as a whole). */
+  embed?: string;
 }
 
-function mediaHtml(items: PetMedia[], base: string, byDate: boolean): string {
-  if (!items.length) return '<div class="muted">Пока нет файлов.</div>';
+const dateHtml = (iso: string | null) => (iso ? fmt(iso) : t("дата не указана", "datum neuvedeno"));
+
+function mediaHtml(items: PetMedia[], base: string, byDate: boolean, embed?: string): string {
+  if (!items.length) return `<div class="muted">${t("Пока нет файлов.", "Zatím žádné soubory.")}</div>`;
   const one = (m: PetMedia) => {
-    const src = `${base}/media/${encodeURIComponent(m.file)}`;
+    const src = embed
+      ? `data:${TYPES[extname(m.file).toLowerCase()] ?? "application/octet-stream"};base64,${readFileSync(join(embed, m.file)).toString("base64")}`
+      : `${base}/media/${encodeURIComponent(m.file)}`;
+    const img = `<img loading="lazy" src="${src}" alt="${esc(m.caption || m.file)}">`;
+    // A data: URL cannot be opened in a new tab: on the site a click shows the photo full size in place.
     const body = m.kind === "video"
-      ? `<video controls preload="metadata" src="${src}"></video>`
-      : `<a href="${src}" target="_blank" rel="noopener"><img loading="lazy" src="${src}" alt="${esc(m.caption || m.file)}"></a>`;
+      ? `<video controls playsinline preload="metadata" src="${src}"></video>`
+      : embed ? `<button type="button" class="zoom">${img}</button>` : `<a href="${src}" target="_blank" rel="noopener">${img}</a>`;
     return `<figure>${body}${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ""}</figure>`;
   };
   if (!byDate) return `<div class="media">${items.map(one).join("")}</div>`;
   const days = new Map<string, PetMedia[]>();
   for (const m of items) days.set(m.date ?? "", [...(days.get(m.date ?? "") ?? []), m]);
-  return [...days].map(([d, list]) => `<div class="day"><h3>${esc(fmt(d || null))}</h3><div class="media">${list.map(one).join("")}</div></div>`).join("");
+  return [...days].map(([d, list]) => `<div class="day"><h3>${dateHtml(d || null)}</h3><div class="media">${list.map(one).join("")}</div></div>`).join("");
 }
 
+const GROUP_CS: Record<string, string> = { "Кровь": "Krev", "Биохимия": "Biochemie", "Гормоны": "Hormony", "Прочее": "Ostatní" };
+
 function labsHtml(labs: PetLabs): string {
-  if (!labs.rows.length) return '<div class="muted">Подтверждённых анализов пока нет. Проверьте документы — и значения появятся здесь.</div>';
-  const head = `<tr><th>Показатель</th><th>Ед.</th>${labs.dates.map((d) => `<th class="num">${fmt(d)}</th>`).join("")}</tr>`;
+  if (!labs.rows.length) return `<div class="muted">${t("Подтверждённых анализов пока нет.", "Zatím žádné potvrzené výsledky.")}</div>`;
+  const head = `<tr><th>${t("Показатель", "Parametr")}</th><th>${t("Ед.", "Jedn.")}</th>${labs.dates.map((d) => `<th class="num">${fmt(d)}</th>`).join("")}</tr>`;
   let group = "";
   const body = labs.rows.map((r) => {
-    const g = r.group !== group ? `<tr class="group"><td colspan="${labs.dates.length + 2}">${esc(r.group)}</td></tr>` : "";
+    const g = r.group !== group ? `<tr class="group"><td colspan="${labs.dates.length + 2}">${t(r.group, GROUP_CS[r.group] ?? r.group)}</td></tr>` : "";
     group = r.group;
+    // In Czech the row is named as the latest form prints it.
+    const printed = labs.dates.map((d) => r.cells[d]?.name).filter(Boolean).pop() ?? r.label;
     const cells = labs.dates.map((d) => {
       const c = r.cells[d];
       if (!c) return '<td class="num empty">—</td>';
       const arrow = c.out === "high" ? " ▲" : c.out === "low" ? " ▼" : "";
-      const title = `${c.name}${c.ref_text ? ` · норма ${c.ref_text}` : ""}${c.unit ? ` ${c.unit}` : ""}`;
-      return `<td class="num${c.out ? " out" : ""}" title="${esc(title)}">${esc(c.value_text)}${arrow}${r.unit === null && c.unit ? `<span class="u"> ${esc(c.unit)}</span>` : ""}${c.ref_text ? `<span class="ref">${esc(c.ref_text)}</span>` : ""}</td>`;
+      const title = `${c.name}${c.ref_text ? ` · ${c.ref_text}` : ""}${c.unit ? ` ${c.unit}` : ""}`;
+      return `<td class="num${c.out ? ` out ${c.out}` : ""}" title="${esc(title)}">${esc(c.value_text)}${arrow}${r.unit === null && c.unit ? `<span class="u"> ${esc(c.unit)}</span>` : ""}${c.ref_text ? `<span class="ref">${esc(c.ref_text)}</span>` : ""}</td>`;
     }).join("");
-    return `${g}<tr><td>${esc(r.label)}</td><td class="muted">${esc(r.unit ?? "")}</td>${cells}</tr>`;
+    return `${g}<tr><td>${t(r.label, printed)}</td><td class="muted">${esc(r.unit ?? "")}</td>${cells}</tr>`;
   }).join("");
   return `<div class="tablewrap"><table class="labs"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
 }
 
+const NOTE_SECTIONS: [string, string, string][] = [
+  ["complaint", "Жалобы", "Obtíže"], ["anamnesis", "Анамнез", "Anamnéza"], ["finding", "Осмотр", "Vyšetření"],
+  ["conclusion", "Заключение", "Závěr"], ["diagnosis", "Диагноз", "Diagnóza"], ["medication", "Препараты", "Léky"],
+  ["recommendation", "Рекомендации", "Doporučení"],
+];
+
+function notesHtml(items: ItemRow[], ru: Record<string, string>): string {
+  if (!items.length) return `<div class="muted">${t("Подтверждённых заключений пока нет.", "Zatím žádné potvrzené zprávy.")}</div>`;
+  const docs = new Map<number, ItemRow[]>();
+  for (const it of items) docs.set(it.document_id, [...(docs.get(it.document_id) ?? []), it]);
+  return [...docs.values()]
+    .sort((a, b) => b[0].doc_date.localeCompare(a[0].doc_date))
+    .map((list) => {
+      const d = list[0];
+      const who = [d.institution, d.doctor_name].filter(Boolean).join(" · ");
+      const secs = NOTE_SECTIONS.filter(([s]) => list.some((x) => x.section === s)).map(([s, sru, scs]) => `<div class="sec"><div class="sname">${t(sru, scs)}</div><ul>${
+        // Russian: the translation with the original under it; Czech: the original only.
+        list.filter((x) => x.section === s).map((x) => `<li>${ru[x.quote] ? `<span class="ru-only">${esc(ru[x.quote])}</span>` : ""}<span class="${ru[x.quote] ? "orig" : ""}">${esc(x.quote)}</span></li>`).join("")
+      }</ul></div>`).join("");
+      return `<div class="note"><h3>${fmt(d.doc_date)}${who ? ` · <span class="muted">${esc(who)}</span>` : ""}</h3>${secs}</div>`;
+    }).join("");
+}
+
+function overviewHtml(o: PetOverview | null | undefined): string {
+  if (!o) return `<div class="muted">${t("Обзора пока нет.", "Přehled zatím není.")}</div>`;
+  return `<div class="note warn">${t(
+    "Экспериментальный раздел: текст написан программой (Claude) по данным со страницы и может ошибаться. Проверяйте по документам и обсуждайте с ветеринаром.",
+    "Experimentální oddíl: text napsal program (Claude) z údajů na této stránce a může se mýlit. Ověřujte podle dokumentů a proberte s veterinářem.",
+  )} ${t("Написан", "Napsáno")} ${fmt(o.written)}.</div>${o.sections.map((s) => `<div class="note"><h3>${t(s.title.ru, s.title.cs)}</h3><ul>${
+    s.items.map((i) => `<li>${t(i.ru, i.cs)}</li>`).join("")
+  }</ul></div>`).join("")}`;
+}
+
+/** A section that folds like the overview's: the title with a button, a "fold" button at its end; remembered per device. */
+const section = (id: string, ru: string, cs: string, body: string, badge = "") => `<details class="sec" id="${id}" data-key="health-kite-pet-sec:${id}">
+<summary><h2>${t(ru, cs)}${badge}</h2><span class="sectg" aria-hidden="true"><span class="o">${t("Свернуть", "Sbalit")}</span><span class="c">${t("Развернуть", "Rozbalit")}</span></span></summary>
+${body}
+<div class="secend"><button type="button" class="secclose">${t("Свернуть секцию ↑", "Sbalit oddíl ↑")}</button></div>
+</details>`;
+
 export function petPage(o: PetPageOptions): string {
   const by = (s: MediaSection) => o.media.filter((m) => m.section === s);
-  return `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>health-kite — ${esc(o.who)}</title><style>
-:root { color-scheme: dark; --page:#0b0b0b; --surface:#191919; --text:#efefef; --muted:#9c9c9c; --border:rgba(255,255,255,.10); --accent:#338ced; --bad:#ff7a6b; }
+  const exp = ` <span class="badge">${t("экспериментально", "experimentální")}</span>`;
+  return `<!DOCTYPE html><html lang="ru" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>health-kite — ${esc(o.who)}</title>
+<script>
+  // The same choices as on the other pages: theme and language are remembered on this device.
+  try { var th = localStorage.getItem("health-kite-theme"); if (th === "light" || th === "dark") document.documentElement.setAttribute("data-theme", th); } catch (e) {}
+</script>
+${o.embed ? "" : ZOOM_EARLY}<style>
+:root { color-scheme: dark; --page:#0b0b0b; --surface:#191919; --band:#222; --text:#efefef; --muted:#9c9c9c; --border:rgba(255,255,255,.10); --accent:#338ced; --high:#ff5a4e; --low:#4ea1ff; --warn-bg:#3a2f10; }
+:root[data-theme="light"] { color-scheme: light; --page:#f9f9f9; --surface:#ffffff; --band:#efefef; --text:#191919; --muted:#666; --border:rgba(11,11,11,.12); --accent:#257de0; --high:#dc3c3d; --low:#1f6fd1; --warn-bg:#fff4d6; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--page); color:var(--text); font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
 main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 60px; }
-h1 { font-size: 26px; margin: 0 0 4px; } h2 { font-size: 20px; margin: 34px 0 12px; } h3 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); font-weight: 600; }
+h1 { font-size: 26px; margin: 0 0 8px; } h2 { font-size: 20px; margin: 0; } h3 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); font-weight: 600; }
 .muted { color: var(--muted); }
 nav a { color: var(--accent); text-decoration: none; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 8px; }
+.bar button, .secclose { font: inherit; font-size: 14px; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+.langsw { display: inline-flex; } .langsw button { border-radius: 0; font-size: 13px; color: var(--muted); }
+.langsw button:first-child { border-radius: 999px 0 0 999px; } .langsw button:last-child { border-radius: 0 999px 999px 0; border-left: 0; }
+.langsw button.on { color: var(--text); background: var(--band); }
+details.sec > summary { list-style: none; display: flex; align-items: center; gap: 10px; min-height: 48px; margin: 22px 0 10px; border-bottom: 1px solid var(--border); cursor: pointer; user-select: none; }
+details.sec > summary::-webkit-details-marker { display: none; }
+details.sec > summary h2 { flex: 1; padding: 8px 0; }
+.sectg { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 120px; min-height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); font-size: 14px; font-weight: 600; }
+.sectg::after { content: "▾"; margin-left: 8px; font-size: 13px; } details.sec[open] > summary .sectg::after { content: "▴"; }
+details.sec > summary:hover .sectg { border-color: var(--accent); }
+.sectg .o { display: none; } details.sec[open] > summary .sectg .o { display: inline; } details.sec[open] > summary .sectg .c { display: none; }
+.secend { display: flex; justify-content: center; margin: 14px 0 6px; }
+.badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--warn-bg); color: var(--text); vertical-align: middle; }
 .tablewrap { overflow-x: auto; border:1px solid var(--border); border-radius:10px; background:var(--surface); }
 table.labs { border-collapse: collapse; width: 100%; font-size: 14px; }
 .labs th, .labs td { padding: 6px 12px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; vertical-align: top; }
 .labs th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-weight: 600; }
 .labs td:first-child { position: sticky; left: 0; background: var(--surface); }
 .labs .num { text-align: right; font-variant-numeric: tabular-nums; }
-.labs .out { color: var(--bad); font-weight: 600; }
-.labs .empty { color: #555; }
+.labs .out { font-weight: 600; }
+.labs .out.high { color: var(--high); }
+.labs .out.low { color: var(--low); }
+.labs .empty { color: var(--muted); opacity: .6; }
 .labs .u { color: var(--muted); font-weight: 400; font-size: 12px; }
 .labs .ref { display: block; color: var(--muted); font-weight: 400; font-size: 11px; }
-.labs tr.group td { background: #222; font-weight: 700; color: var(--text); position: static; }
+.labs tr.group td { background: var(--band); font-weight: 700; color: var(--text); position: static; }
 .media { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
 figure { margin: 0; background: var(--surface); border:1px solid var(--border); border-radius: 10px; overflow: hidden; }
 figure img, figure video { display: block; width: 100%; height: 260px; object-fit: cover; background: #000; }
 figure video { object-fit: contain; }
 figcaption { padding: 6px 10px; font-size: 13px; color: var(--muted); }
+.note { background: var(--surface); border:1px solid var(--border); border-radius: 10px; padding: 4px 16px 10px; margin-bottom: 12px; }
+.note.warn { background: var(--warn-bg); padding: 10px 16px; font-size: 14px; }
+.note h3 { color: var(--text); }
+.note .sec { margin: 6px 0; }
+.note .sname { color: var(--muted); font-size: 13px; font-weight: 600; }
+.note ul { margin: 2px 0 0; padding-left: 20px; } .note li { margin: 3px 0; }
+.note .orig { display: block; color: var(--muted); font-size: 12px; }
+html[lang="cs"] .ru-only { display: none; } html[lang="cs"] .note .orig { display: inline; color: inherit; font-size: inherit; }
+button.zoom { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+#big { position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,.92); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
+#big[hidden] { display: none; }
+#big img { max-width: 100%; max-height: 100%; object-fit: contain; }
 </style></head><body>${o.nav}<main>
-<h1>${esc(o.who)}</h1>
-<h2>Анализы</h2>
-${labsHtml(o.labs)}
-<h2>Рвота</h2>
-${mediaHtml(by("vomit"), o.base, true)}
-<h2>Приступы</h2>
-${mediaHtml(by("attack"), o.base, true)}
-<h2>Корм</h2>
-${mediaHtml(by("food"), o.base, false)}
-</main></body></html>`;
+<h1>${t(o.who, o.whoCs)}</h1>
+<div class="bar">
+  <button type="button" id="foldall">${t("Свернуть всё", "Sbalit vše")}</button>
+  <button type="button" id="openall">${t("Развернуть всё", "Rozbalit vše")}</button>
+  <button type="button" id="theme">${t("Тема", "Motiv")}</button>
+  <span class="langsw"><button type="button" data-l="ru">Русский</button><button type="button" data-l="cs">Čeština</button></span>
+</div>
+${section("overview", "Обзор: что видно по всем данным", "Přehled: co je vidět ze všech dat", overviewHtml(o.overview), exp)}
+${section("labs", "Анализы", "Rozbor krve", labsHtml(o.labs))}
+${section("notes", "Заключения врачей", "Zprávy veterinářů", notesHtml(o.notes ?? [], o.ru ?? {}))}
+${section("vomit", "Рвота", "Zvracení", mediaHtml(by("vomit"), o.base, true, o.embed))}
+${section("attack", "Приступы", "Záchvaty", mediaHtml(by("attack"), o.base, true, o.embed))}
+${section("food", "Корм", "Krmivo", mediaHtml(by("food"), o.base, false, o.embed))}
+</main><div id="big" hidden></div><script>
+(function () {
+  var html = document.documentElement;
+  // Sections: folded by default, unfolded where they were unfolded on this device before.
+  var secs = Array.prototype.slice.call(document.querySelectorAll("details.sec"));
+  secs.forEach(function (d) {
+    try { d.open = localStorage.getItem(d.dataset.key) === "1"; } catch (e) {}
+    d.addEventListener("toggle", function () { try { localStorage.setItem(d.dataset.key, d.open ? "1" : "0"); } catch (e) {} });
+    d.querySelector(".secclose").onclick = function () { d.open = false; if (d.getBoundingClientRect().top < 0) d.scrollIntoView({ block: "start" }); };
+  });
+  document.getElementById("foldall").onclick = function () { secs.forEach(function (d) { d.open = false; }); };
+  document.getElementById("openall").onclick = function () { secs.forEach(function (d) { d.open = true; }); };
+  document.getElementById("theme").onclick = function () {
+    var next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    html.setAttribute("data-theme", next);
+    try { localStorage.setItem("health-kite-theme", next); } catch (e) {}
+  };
+  // Language: texts with data-cs switch, the Russian original is kept in data-ru.
+  function lang(l) {
+    html.lang = l;
+    document.querySelectorAll("[data-cs]").forEach(function (e) {
+      if (e.getAttribute("data-ru") === null) e.setAttribute("data-ru", e.textContent);
+      e.textContent = l === "cs" ? e.getAttribute("data-cs") : e.getAttribute("data-ru");
+    });
+    document.querySelectorAll(".langsw button").forEach(function (b) { b.classList.toggle("on", b.dataset.l === l); b.setAttribute("aria-pressed", String(b.dataset.l === l)); });
+  }
+  var cur = "ru"; try { if (localStorage.getItem("health-kite-lang") === "cs") cur = "cs"; } catch (e) {}
+  lang(cur);
+  document.querySelectorAll(".langsw button").forEach(function (b) {
+    b.onclick = function () { try { localStorage.setItem("health-kite-lang", b.dataset.l); } catch (e) {} lang(b.dataset.l); };
+  });
+  // Photos embedded in the page open full size in place.
+  var big = document.getElementById("big");
+  document.querySelectorAll("button.zoom").forEach(function (b) {
+    b.onclick = function () { big.innerHTML = ""; big.appendChild(b.querySelector("img").cloneNode()); big.hidden = false; };
+  });
+  big.onclick = function () { big.hidden = true; };
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") big.hidden = true; });
+})();
+</script>${o.embed ? "" : ZOOM_SNIPPET}</body></html>`;
+}
+
+/** The pet's page from its database (may be absent: no lab confirmed yet), its media folder and its overview file. */
+export function petPageFor(store: Store | null, o: { media?: string; overview?: string; base: string; nav: string; embed?: boolean }): string {
+  const pt = store?.listPatients()[0];
+  const labs = store && pt ? petLabs(store, pt.id) : { dates: [], rows: [] };
+  const age = pt ? ageOn(pt.birth_date, new Date().toISOString().slice(0, 10)) : null;
+  const notes = store && pt ? store.items(pt.id) : [];
+  const name = pt?.full_name ? ` ${pt.full_name}` : "";
+  return petPage({
+    who: `Кот${name}${age === null ? "" : `, ${yearsWord(age)}`}`,
+    whoCs: `Kocour${name}${age === null ? "" : `, ${yearsWordCs(age)}`}`,
+    labs, notes, ru: store?.translations("ru") ?? {}, overview: loadOverview(o.overview),
+    media: petMedia(o.media), base: o.base, nav: o.nav,
+    embed: o.embed ? o.media : undefined,
+  });
 }

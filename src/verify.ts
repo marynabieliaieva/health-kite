@@ -154,6 +154,27 @@ export function locateRow(row: ExtractedRow, evidence: Evidence, valueTokens: Te
 }
 
 /**
+ * Vertical span of the photo strip shown next to a value whose name is not on the value's OCR line. Some forms
+ * print the names half a line off their values (Laboklin): the strip then also takes the nearest line with the
+ * name; a name too pale for OCR gets two lines up and down. Null when the name stands on the value's line.
+ */
+export function cropSpan(row: ExtractedRow, evidence: Evidence, valueTokens: TextToken[]): Bbox | null {
+  const anchor = valueTokens.find((t) => t.bbox);
+  if (!anchor) return null;
+  const words = nameWords(row.analyte);
+  const nameTok = evidence.tokens.filter((t) => t.page === row.page && t.bbox && tokenMatchesName(t, words));
+  if (nameTok.some((n) => sameRow(n, anchor))) return null;
+  const a = anchor.bbox!;
+  const cy = (b: Bbox) => (b.y0 + b.y1) / 2;
+  const h = a.y1 - a.y0;
+  const near = nameTok
+    .filter((n) => n.bbox!.x1 <= a.x0 && Math.abs(cy(n.bbox!) - cy(a)) <= 2.5 * h)
+    .sort((m, n) => Math.abs(cy(m.bbox!) - cy(a)) - Math.abs(cy(n.bbox!) - cy(a)))[0];
+  const boxes = near ? [a, near.bbox!] : [a, { ...a, y0: a.y0 - 2 * h, y1: a.y1 + 2 * h }];
+  return { x0: Math.min(...boxes.map((b) => b.x0)), y0: Math.min(...boxes.map((b) => b.y0)), x1: Math.max(...boxes.map((b) => b.x1)), y1: Math.max(...boxes.map((b) => b.y1)) };
+}
+
+/**
  * OCR sometimes reads the top rows of a page badly (dark edge, fold): such a row has no box and so no crop.
  * Rows come in document order, so the place is estimated from the nearest located rows on the same page
  * (between two of them, or beyond the last/first one with the same row pitch). Marked as an estimate.
@@ -480,6 +501,7 @@ export function verify(passes: Extraction[], evidence: Evidence): { rows: Verifi
       page: row.page,
       evidence: grounding.tokens,
       rowBox: locateRow(row, evidence, grounding.tokens),
+      cropSpan: cropSpan(row, evidence, grounding.tokens) ?? undefined,
       suggested_value: null,
       checks,
       status: !hasError && !hasWarn && grounded ? "confirmed" : "needs_review",

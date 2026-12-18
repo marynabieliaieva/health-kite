@@ -17,7 +17,7 @@ import type { ResearchResult } from "./research.js";
 import { ImportError, openStore, parseDocDate, type Store } from "./store.js";
 import { randomBytes } from "node:crypto";
 import { checkPassword, isPasswordHash } from "./password.js";
-import { petLabs, petMedia, petPage, sendMedia } from "./pet.js";
+import { petPageFor, sendMedia } from "./pet.js";
 
 export interface AppOptions {
   /** Folder with one sub-folder per recognized document (<doc>.json + <doc>.html), as written by `npm run read`. */
@@ -507,13 +507,10 @@ export function appHandler(opts: AppOptions): Handler {
         const waiting = docs.filter((d) => !state.done[d.id] && state.rework?.[d.id]?.status !== "queued").length;
         const store = openStore(opts.dbPath);
         try {
-          const pt = store.listPatients()[0];
-          const labs = pt ? petLabs(store, pt.id) : { dates: [], rows: [] };
-          const age = pt ? ageOn(pt.birth_date, new Date().toISOString().slice(0, 10)) : null;
-          const nav = `<nav style="padding:10px 24px;font:14px system-ui,sans-serif">${B ? '<a href="/">← Все пациенты</a> · ' : ""}<a href="${B}/documents">Проверка документов${
+          const nav = `<nav style="padding:10px 110px 10px 24px;font:14px system-ui,sans-serif">${B ? '<a href="/">← Все пациенты</a> · ' : ""}<a href="${B}/documents">Проверка документов${
             waiting ? ` <span style="background:#fbb315;color:#0b0b0b;border-radius:999px;padding:0 8px;font-weight:600">ждут: ${waiting}</span>` : " · всё проверено"
           } →</a>${opts.locked ? ` · <a href="${B}/logout">Выйти</a>` : ""}</nav>`;
-          return send(res, 200, petPage({ who: `Кот${age === null ? "" : `, ${yearsWord(age)}`}`, labs, media: petMedia(opts.media), base: B, nav }));
+          return send(res, 200, petPageFor(store, { media: opts.media, overview: join(dirname(opts.dbPath), "overview.json"), base: B, nav }));
         } finally {
           store.close();
         }

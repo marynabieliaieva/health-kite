@@ -74,6 +74,8 @@ export interface VerifiedRow {
   rowBox: Bbox | null;
   /** rowBox was not read by OCR but estimated from the neighbouring rows: a crop is shown with a warning. */
   rowBoxEstimated?: boolean;
+  /** The photo strip should reach this far up and down: the name is printed off the value's line. */
+  cropSpan?: Bbox;
   /** Value from a zoomed re-read of this row, when it differs from value_text. Never applied automatically. */
   suggested_value: string | null;
   checks: Check[];

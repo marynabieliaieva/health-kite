@@ -111,3 +111,28 @@ describe("site build", () => {
     expect(readFileSync(join(out, "index.html"), "utf8")).not.toContain("1111");
   });
 });
+
+describe("site build of a pet", () => {
+  it("puts the cat's page with its photos and videos inside the encrypted page", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "health-kite-pet-"));
+    const media = join(dir, "media");
+    mkdirSync(media);
+    writeFileSync(join(media, "рвота_08_12_2026.jpg"), "PHOTO");
+    writeFileSync(join(media, "приступ кашля.mp4"), "VIDEO");
+    writeFileSync(join(media, "Busja.pdf"), "LAB");
+    const pw = "cat site phrase 2026";
+    const out = join(dir, "site");
+    // no database yet: the page is published with the media and an empty lab table
+    const r = buildSite([{ number: "0001", results: dir, db: join(dir, "none.db"), kind: "cat", media }], { "0001": deriveSiteKey(pw) }, out);
+    expect(r.published).toEqual(["0001"]);
+    const page = readFileSync(join(out, "p", "0001", "index.html"), "utf8");
+    expect(page).not.toContain(Buffer.from("PHOTO").toString("base64"));
+    const html = await browserDecrypt(envelopeOf(page), pw);
+    expect(html).toContain('<span data-cs="Zvracení">Рвота</span>');
+    expect(html).not.toContain("hk-zoom"); // the site adds its own size buttons
+    expect(html).toContain(`data:image/jpeg;base64,${Buffer.from("PHOTO").toString("base64")}`);
+    expect(html).toContain(`data:video/mp4;base64,${Buffer.from("VIDEO").toString("base64")}`);
+    expect(html).not.toContain(Buffer.from("LAB").toString("base64"));
+    expect(html).not.toContain("/media/");
+  });
+});

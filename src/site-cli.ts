@@ -14,6 +14,7 @@ import { pathToFileURL } from "node:url";
 import { dashboardHtml, loadPatients, type PatientEntry } from "./app.js";
 import { askHidden } from "./prompt.js";
 import { deriveSiteKey, encryptHtml, GITLAB_CI, loadSiteKeys, ROBOTS, siteIndex, sitePatientPage, type SiteKey } from "./site.js";
+import { petPageFor } from "./pet.js";
 import { openStore } from "./store.js";
 
 export interface BuildResult {
@@ -31,6 +32,20 @@ export function buildSite(patients: PatientEntry[], keys: Record<string, SiteKey
     const key = keys[p.number];
     if (!key) {
       skipped.push({ number: p.number, why: `нет пароля сайта (npm run site-password -- ${p.number})` });
+      continue;
+    }
+    if (p.kind) {
+      // A pet: its page with the photos and videos inside, published even before any lab is confirmed.
+      const store = existsSync(p.db) ? openStore(p.db) : null;
+      try {
+        const html = petPageFor(store, { media: p.media, overview: join(dirname(p.db), "overview.json"), base: "", nav: "", embed: true });
+        const dir = join(outDir, "p", p.number);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "index.html"), sitePatientPage(p.number, encryptHtml(html, key)));
+        published.push(p.number);
+      } finally {
+        store?.close();
+      }
       continue;
     }
     if (!existsSync(p.db)) {

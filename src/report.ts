@@ -9,19 +9,19 @@ export const esc = (s: unknown) =>
 async function rowCrop(row: VerifiedRow, pages: Buffer[]): Promise<string | null> {
   const bbox = row.evidence[0]?.bbox ?? row.rowBox;
   const page = pages[row.page - 1];
-  return bbox && page ? stripCrop(page, bbox) : null;
+  return bbox && page ? stripCrop(page, bbox, row.cropSpan) : null;
 }
 
 /** Whole-width strip of the page around `bbox`, with the box outlined, as a data URL. */
-export async function stripCrop(page: Buffer, bbox: Bbox): Promise<string | null> {
+export async function stripCrop(page: Buffer, bbox: Bbox, span?: Bbox): Promise<string | null> {
   const tok = { bbox };
   const meta = await sharp(page).metadata();
   const W = meta.width ?? 0;
   const H = meta.height ?? 0;
   const h = tok.bbox.y1 - tok.bbox.y0;
   const pad = Math.min(h * 1.2, 40);
-  const top = Math.max(0, Math.floor(tok.bbox.y0 - pad));
-  const bottom = Math.min(H, Math.ceil(tok.bbox.y1 + pad));
+  const top = Math.max(0, Math.floor(Math.min(tok.bbox.y0, span?.y0 ?? Infinity) - pad));
+  const bottom = Math.min(H, Math.ceil(Math.max(tok.bbox.y1, span?.y1 ?? -Infinity) + pad));
   if (bottom <= top || W === 0) return null;
   // Whole-width strip, so the name, value and norm are all visible; the value is boxed.
   const sh = bottom - top;
@@ -75,7 +75,7 @@ export async function renderReport(result: PipelineResult): Promise<string> {
     .join("\n");
 
   const docChecks = result.documentChecks.map((c) => `<li class="${c.level}">${esc(c.message)}</li>`).join("");
-  const data = result.rows.map(({ evidence, checks, rowBox, rowBoxEstimated, ...rest }) => rest);
+  const data = result.rows.map(({ evidence, checks, rowBox, rowBoxEstimated, cropSpan, ...rest }) => rest);
 
   return `<!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><title>health-kite — проверка анализа</title>
